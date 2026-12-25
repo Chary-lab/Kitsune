@@ -814,15 +814,125 @@ pub async fn prefetch_update_if_any() -> Result<Option<UpdateInfo>, LlmError> {
     Ok(None)
 }
 
+/// Detecta saludos, agradecimientos o despedidas cortas para responder sin herramientas.
+/// El modelo local `1.1.0` se entrenó solo con trayectorias de tool calls y, sin este
+/// filtro, intenta buscar en la web o ejecutar shell incluso ante un simple «hola».
+fn es_social_simple(texto: &str) -> bool {
+    let limpio = texto.trim();
+    if limpio.is_empty() || limpio.chars().count() > 90 {
+        return false;
+    }
+    let normalizado: String = limpio
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect();
+    let mut tokens = normalizado.split_whitespace().peekable();
+    if tokens.peek().is_none() {
+        return false;
+    }
+    tokens.all(|t| {
+        matches!(
+            t,
+            "hola"
+                | "buenas"
+                | "buenos"
+                | "buen"
+                | "dia"
+                | "dias"
+                | "tarde"
+                | "tardes"
+                | "noche"
+                | "noches"
+                | "que"
+                | "tal"
+                | "como"
+                | "estas"
+                | "esta"
+                | "vas"
+                | "hey"
+                | "hi"
+                | "hello"
+                | "saludos"
+                | "kitsune"
+                | "gracias"
+                | "muchas"
+                | "mil"
+                | "thanks"
+                | "thank"
+                | "you"
+                | "adios"
+                | "hasta"
+                | "luego"
+                | "pronto"
+                | "chao"
+                | "bye"
+                | "vale"
+                | "ok"
+                | "okey"
+                | "perfecto"
+                | "genial"
+                | "bien"
+                | "excelente"
+                | "claro"
+                | "por"
+                | "favor"
+                | "de"
+                | "nada"
+                | "gusto"
+                | "amigo"
+                | "amiga"
+        )
+    })
+}
+
+fn ultimo_mensaje_social(req: &ChatRequest) -> bool {
+    match req.messages.last() {
+        Some(msg) if msg.role == Role::User && msg.attachments.is_empty() => {
+            es_social_simple(&msg.content)
+        }
+        _ => false,
+    }
+}
+
+fn respuesta_social_fallback(texto: &str) -> &'static str {
+    let t = texto.to_lowercase();
+    if t.contains("gracias") || t.contains("thanks") {
+        "¡De nada! ¿En qué más puedo ayudarte?"
+    } else if t.contains("adios")
+        || t.contains("chao")
+        || t.contains("hasta")
+        || t.contains("bye")
+    {
+        "¡Hasta luego! Cuando quieras seguimos."
+    } else {
+        "¡Hola! ¿En qué puedo ayudarte hoy?"
+    }
+}
+
 /// Construye el prompt ChatML de Qwen3.5 con pensamiento activado a partir de la petición
 /// del harness. Los resultados de herramientas se envuelven en `<tool_response>` para
 /// coincidir con el formato usado al entrenar.
 fn construir_prompt(req: &ChatRequest) -> String {
-    let system_text = if req.project.trim().is_empty() {
+    let mut system_text = if req.project.trim().is_empty() {
         req.system.clone()
     } else {
         format!("{}\n\n{}", req.system, req.project)
     };
+    if ultimo_mensaje_social(req) {
+        system_text.push_str(
+            "\n\n# Instrucción prioritaria para este turno\nEl usuario solo te saluda, agradece o se despide. Responde directamente en texto, en español, con naturalidad; NO uses herramientas, NO busques en la web y NO verifiques el proyecto.",
+        );
+    }
     let mut out = String::new();
     if !system_text.trim().is_empty() {
         out.push_str("<|im_start|>system\n");
@@ -1037,6 +1147,19 @@ where
 {
     if cancel.load(Ordering::Relaxed) {
         return Err(LlmError::Cancelled);
+    }
+    // Fast-path social: el modelo 1.1.0 se entrenó solo con tool calls y ante un simple
+    // «hola» intentaba buscar en la web o ejecutar shell. Responder saludos/agradecimientos/
+    // despedidas aquí evita herramientas, alucinaciones y cómputo innecesario.
+    if ultimo_mensaje_social(req) {
+        let texto = req
+            .messages
+            .last()
+            .map(|msg| respuesta_social_fallback(&msg.content))
+            .unwrap_or("¡Hola! ¿En qué puedo ayudarte hoy?");
+        on_event(StreamEvent::TextDelta(texto.to_string()));
+        on_event(StreamEvent::Done);
+        return Ok(StreamOutcome::default());
     }
     let model = match ensure_model(cancel, on_progress).await {
         Ok(model) => model,
@@ -1454,6 +1577,9 @@ struct ToolTagExtractor {
     /// entregó ya como `tool_calls` estructurados (evita duplicados).
     queued: Vec<(usize, String, String)>,
     structured_seen: bool,
+    /// En turnos sociales (saludos/agradecimientos) se descartan las tool calls para
+    /// que el modelo local no dispare herramientas por un simple «hola».
+    bloquear_herramientas: bool,
 }
 
 impl ToolTagExtractor {
@@ -1476,10 +1602,14 @@ impl ToolTagExtractor {
                 }
                 let after_open = TOOL_OPEN.len();
                 if let Some(rel_close) = self.pending[after_open..].find(TOOL_CLOSE) {
+                    let end = after_open + rel_close + TOOL_CLOSE.len();
+                    if self.bloquear_herramientas {
+                        self.pending.drain(..end);
+                        continue;
+                    }
                     let body = self.pending[after_open..after_open + rel_close]
                         .trim()
                         .to_string();
-                    let end = after_open + rel_close + TOOL_CLOSE.len();
                     let parsed = reparar_json_tool(&body);
                     let name = parsed
                         .as_ref()
@@ -1517,6 +1647,11 @@ impl ToolTagExtractor {
 
     /// Vacía el texto pendiente (antes de reenviar eventos que no son texto).
     fn flush_text(&mut self, on_event: &mut dyn FnMut(StreamEvent)) {
+        if self.bloquear_herramientas {
+            if let Some(pos) = self.pending.find(TOOL_OPEN) {
+                self.pending.truncate(pos);
+            }
+        }
         if !self.pending.is_empty() {
             Self::emit_text(on_event, &self.pending);
             self.pending.clear();
@@ -1721,6 +1856,51 @@ mod tests {
                 .iter()
                 .all(|ev| !matches!(ev, StreamEvent::ToolCallDelta { .. }))
         );
+    }
+
+    #[test]
+    fn detecta_saludos_y_charla_corta() {
+        for texto in [
+            "hola",
+            "Hola, ¿qué tal?",
+            "Buenos días",
+            "gracias!",
+            "¡Hasta luego!",
+            "ok",
+            "Hey Kitsune",
+        ] {
+            assert!(es_social_simple(texto), "debería ser social: {texto}");
+        }
+        for texto in [
+            "Hola, responde solo OK",
+            "Ejecuta el comando echo hola",
+            "arregla el bug de main.rs",
+            "",
+        ] {
+            assert!(!es_social_simple(texto), "no debería ser social: {texto}");
+        }
+    }
+
+    #[test]
+    fn extractor_bloqueado_descarta_tool_call_en_saludo() {
+        let mut extractor = ToolTagExtractor::default();
+        extractor.bloquear_herramientas = true;
+        let mut eventos = Vec::new();
+        let mut emit = |ev: StreamEvent| eventos.push(ev);
+        extractor.push_text(
+            "Hola <tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"x\"}}</tool_call> amigo",
+            &mut emit,
+        );
+        extractor.finish(&mut emit);
+        assert!(
+            eventos
+                .iter()
+                .all(|ev| !matches!(ev, StreamEvent::ToolCallDelta { .. }))
+        );
+        let texto = textos(&eventos);
+        assert!(texto.contains("Hola"));
+        assert!(texto.contains("amigo"));
+        assert!(!texto.contains("tool_call"));
     }
 
     #[test]
