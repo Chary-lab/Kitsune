@@ -1026,7 +1026,9 @@ struct ThinkFilter {
     think_chars: usize,
     dropped_after_brake: usize,
     hard_abort: bool,
+    #[allow(dead_code)]
     reasoning_chars: usize,
+    #[allow(dead_code)]
     reasoning_cut: bool,
 }
 
@@ -1041,6 +1043,7 @@ impl ThinkFilter {
         }
     }
 
+    #[allow(dead_code)]
     fn emit_reasoning(on_event: &mut dyn FnMut(StreamEvent), text: &str) {
         if !text.is_empty() {
             on_event(StreamEvent::ReasoningDelta(text.to_string()));
@@ -1132,7 +1135,8 @@ impl ThinkFilter {
         }
     }
 
-    /// Procesa un delta de `reasoning_content` (pensamiento ya separado por mistralrs).
+    /// Procesa un delta de `reasoning_content` (pensamiento ya separado por proveedores).
+    #[allow(dead_code)]
     fn push_reasoning(&mut self, chunk: &str, on_event: &mut dyn FnMut(StreamEvent)) {
         if self.reasoning_cut || chunk.is_empty() {
             return;
