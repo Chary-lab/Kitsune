@@ -59,7 +59,7 @@ pub fn estimate_tokens(text: &str) -> usize {
     }
     // Fast path: la mayoría de salidas de herramientas son ASCII puro.
     if text.is_ascii() {
-        return (text.len() + 3) / 4;
+        return text.len().div_ceil(4);
     }
     let mut ascii = 0usize;
     let mut other = 0usize;

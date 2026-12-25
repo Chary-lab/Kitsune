@@ -2903,11 +2903,20 @@ mod tests {
         apply_anthropic_prompt_cache(&mut body);
         assert_eq!(body["system"][0]["type"], json!("text"));
         assert_eq!(body["system"][0]["text"], json!("Sistema"));
-        assert_eq!(body["system"][0]["cache_control"]["type"], json!("ephemeral"));
+        assert_eq!(
+            body["system"][0]["cache_control"]["type"],
+            json!("ephemeral")
+        );
         assert!(body["tools"][0].get("cache_control").is_none());
-        assert_eq!(body["tools"][1]["cache_control"]["type"], json!("ephemeral"));
+        assert_eq!(
+            body["tools"][1]["cache_control"]["type"],
+            json!("ephemeral")
+        );
         assert_eq!(body["messages"][1]["content"][0]["type"], json!("text"));
-        assert_eq!(body["messages"][1]["content"][0]["text"], json!("respuesta"));
+        assert_eq!(
+            body["messages"][1]["content"][0]["text"],
+            json!("respuesta")
+        );
         assert_eq!(
             body["messages"][1]["content"][0]["cache_control"]["type"],
             json!("ephemeral")
@@ -2964,7 +2973,10 @@ mod tests {
         .expect("cuerpo JSON de la petición Anthropic");
         assert_eq!(body["system"][0]["type"], json!("text"));
         assert_eq!(body["system"][0]["text"], json!("Sistema de prueba"));
-        assert_eq!(body["system"][0]["cache_control"]["type"], json!("ephemeral"));
+        assert_eq!(
+            body["system"][0]["cache_control"]["type"],
+            json!("ephemeral")
+        );
         let sent_tools = body["tools"].as_array().expect("tools enviadas");
         assert_eq!(
             sent_tools.last().unwrap()["cache_control"]["type"],

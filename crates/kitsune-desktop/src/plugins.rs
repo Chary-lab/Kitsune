@@ -33,15 +33,17 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 type CachedManifest = (Option<FileStamp>, Result<PluginManifest, String>);
+type ManifestCache = HashMap<PathBuf, CachedManifest>;
+type CachedDisabled = (Option<FileStamp>, Vec<String>);
+type DisabledCache = HashMap<PathBuf, CachedDisabled>;
 
-fn manifest_cache() -> &'static Mutex<HashMap<PathBuf, CachedManifest>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedManifest>>> = OnceLock::new();
+fn manifest_cache() -> &'static Mutex<ManifestCache> {
+    static CACHE: OnceLock<Mutex<ManifestCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn preferences_cache() -> &'static Mutex<HashMap<PathBuf, (Option<FileStamp>, Vec<String>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Option<FileStamp>, Vec<String>)>>> =
-        OnceLock::new();
+fn preferences_cache() -> &'static Mutex<DisabledCache> {
+    static CACHE: OnceLock<Mutex<DisabledCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

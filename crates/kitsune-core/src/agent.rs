@@ -1844,8 +1844,7 @@ pub fn run_turn_with<P: ToolChatProvider + ?Sized>(
                 let output = if single_plain {
                     match results.into_iter().next() {
                         Some(Ok(summary)) => {
-                            let text =
-                                truncate_middle_chars(&summary, SUBAGENT_OUTPUT_MAX_CHARS);
+                            let text = truncate_middle_chars(&summary, SUBAGENT_OUTPUT_MAX_CHARS);
                             let mut out = ToolOutput::text(text, "rust:subagent");
                             out.metadata.extra = json!({"subagent": true, "tasks": 1});
                             out
@@ -4203,7 +4202,10 @@ mod tests {
             "grep_search",
             "exec_shell",
         ] {
-            assert!(!names.iter().any(|name| name == alias), "alias anunciado: {alias}");
+            assert!(
+                !names.iter().any(|name| name == alias),
+                "alias anunciado: {alias}"
+            );
         }
         for canonical in ["read", "write", "edit", "shell"] {
             assert!(names.iter().any(|name| name == canonical));
@@ -4274,10 +4276,7 @@ mod tests {
     #[test]
     fn compacta_diagnosticos_deduplicando_y_conservando_errores() {
         let mut diag = String::new();
-        let repetida = format!(
-            "src/lib.rs:1: warning: aviso repetido {}",
-            "x".repeat(50)
-        );
+        let repetida = format!("src/lib.rs:1: warning: aviso repetido {}", "x".repeat(50));
         for _ in 0..20 {
             diag.push_str(&repetida);
             diag.push('\n');
@@ -4298,10 +4297,7 @@ mod tests {
         let compact = compact_diagnostics(&diag);
         assert!(compact.chars().count() < diag.chars().count());
         assert!(compact.contains("E0425"));
-        assert_eq!(
-            compact.lines().filter(|line| **line == repetida).count(),
-            1
-        );
+        assert_eq!(compact.lines().filter(|line| **line == repetida).count(), 1);
         assert!(compact.contains("diagnóstico recortado"));
     }
 }

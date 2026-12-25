@@ -199,10 +199,10 @@ fn load_proposals_dir(dir: &Path) -> Vec<Proposal> {
             // Archivos corruptos se ignoran.
             continue;
         };
-        if proposal.id.trim().is_empty() {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                proposal.id = stem.to_string();
-            }
+        if proposal.id.trim().is_empty()
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            proposal.id = stem.to_string();
         }
         out.push(proposal);
     }
@@ -398,18 +398,16 @@ fn bounded_slug(text: &str, max_chars: usize) -> String {
         .nth(max_chars)
         .map(|ch| ch == '-')
         .unwrap_or(false);
-    if !next_is_separator {
-        if let Some(index) = cut_clean.rfind('-') {
-            let boundary = cut_clean[..index].trim_matches('-');
-            if !boundary.is_empty() {
-                return boundary.to_string();
-            }
+    if !next_is_separator && let Some(index) = cut_clean.rfind('-') {
+        let boundary = cut_clean[..index].trim_matches('-');
+        if !boundary.is_empty() {
+            return boundary.to_string();
         }
     }
     cut_clean.to_string()
 }
 
-fn effective_memory_text<'a>(proposal: &'a Proposal) -> &'a str {
+fn effective_memory_text(proposal: &Proposal) -> &str {
     if proposal.body.trim().is_empty() {
         proposal.description.as_str()
     } else {

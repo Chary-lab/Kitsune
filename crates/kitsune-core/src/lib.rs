@@ -361,11 +361,7 @@ pub fn default_user_data_dir() -> PathBuf {
         } else {
             Vec::new()
         };
-        return resolve_user_data_dir(
-            profile.map(PathBuf::from),
-            home.map(PathBuf::from),
-            &legacy,
-        );
+        resolve_user_data_dir(profile.map(PathBuf::from), home.map(PathBuf::from), &legacy)
     }
     #[cfg(not(windows))]
     {
@@ -630,11 +626,8 @@ mod tests {
         std::fs::create_dir_all(&legacy_old).unwrap();
         std::fs::write(legacy_old.join("providers.json"), "legado").unwrap();
 
-        let target = resolve_user_data_dir(
-            Some(home.clone()),
-            None,
-            std::slice::from_ref(&legacy_old),
-        );
+        let target =
+            resolve_user_data_dir(Some(home.clone()), None, std::slice::from_ref(&legacy_old));
         assert_eq!(target, home.join(".kitsune"));
         assert_eq!(
             std::fs::read_to_string(target.join("providers.json")).unwrap(),
@@ -694,11 +687,8 @@ mod tests {
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::write(legacy.join("providers.json"), "viejo").unwrap();
 
-        let resolved = resolve_user_data_dir(
-            Some(home.clone()),
-            None,
-            std::slice::from_ref(&legacy),
-        );
+        let resolved =
+            resolve_user_data_dir(Some(home.clone()), None, std::slice::from_ref(&legacy));
         assert_eq!(resolved, target);
         assert_eq!(
             std::fs::read_to_string(resolved.join("providers.json")).unwrap(),

@@ -606,43 +606,41 @@ fn parse_inline(text: &str) -> Vec<InlineToken> {
     let mut i = 0usize;
     while i < text.len() {
         let rest = &text[i..];
-        if rest.starts_with("**") {
-            if let Some(end) = rest[2..].find("**") {
-                if end > 0 {
-                    flush_plain(&mut plain, &mut out);
-                    out.push(InlineToken::Bold(rest[2..2 + end].to_string()));
-                    i += 2 + end + 2;
-                    continue;
-                }
-            }
+        if rest.starts_with("**")
+            && let Some(end) = rest[2..].find("**")
+            && end > 0
+        {
+            flush_plain(&mut plain, &mut out);
+            out.push(InlineToken::Bold(rest[2..2 + end].to_string()));
+            i += 2 + end + 2;
+            continue;
         }
-        if rest.starts_with('`') {
-            if let Some(end) = rest[1..].find('`') {
-                if end > 0 {
-                    flush_plain(&mut plain, &mut out);
-                    out.push(InlineToken::Code(rest[1..1 + end].to_string()));
-                    i += 1 + end + 1;
-                    continue;
-                }
-            }
+        if rest.starts_with('`')
+            && let Some(end) = rest[1..].find('`')
+            && end > 0
+        {
+            flush_plain(&mut plain, &mut out);
+            out.push(InlineToken::Code(rest[1..1 + end].to_string()));
+            i += 1 + end + 1;
+            continue;
         }
-        if rest.starts_with('[') {
-            if let Some(close_label) = rest.find(']') {
-                let after = &rest[close_label + 1..];
-                if let Some(after_paren) = after.strip_prefix('(') {
-                    if let Some(close_url) = after_paren.find(')') {
-                        let label = &rest[1..close_label];
-                        let url = &after_paren[..close_url];
-                        if !label.is_empty() && !url.is_empty() {
-                            flush_plain(&mut plain, &mut out);
-                            out.push(InlineToken::Link {
-                                label: label.to_string(),
-                                url: url.to_string(),
-                            });
-                            i += close_label + 1 + 1 + close_url + 1;
-                            continue;
-                        }
-                    }
+        if rest.starts_with('[')
+            && let Some(close_label) = rest.find(']')
+        {
+            let after = &rest[close_label + 1..];
+            if let Some(after_paren) = after.strip_prefix('(')
+                && let Some(close_url) = after_paren.find(')')
+            {
+                let label = &rest[1..close_label];
+                let url = &after_paren[..close_url];
+                if !label.is_empty() && !url.is_empty() {
+                    flush_plain(&mut plain, &mut out);
+                    out.push(InlineToken::Link {
+                        label: label.to_string(),
+                        url: url.to_string(),
+                    });
+                    i += close_label + 1 + 1 + close_url + 1;
+                    continue;
                 }
             }
         }
@@ -831,7 +829,9 @@ fn render_code_block(
                 .id(SharedString::from(format!("md-code-scroll-{block_id}")))
                 .w_full()
                 .min_w_0()
+                .max_h(px(400.))
                 .overflow_x_scroll()
+                .overflow_y_scroll()
                 .px(px(12.))
                 .py(px(10.))
                 .child(

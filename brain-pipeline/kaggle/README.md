@@ -4,18 +4,22 @@ Este directorio contiene el runner de Kaggle y la metadata del kernel semanal. E
 **no** guarda cuentas, tokens ni secretos: el workflow de GitHub los inyecta en una copia privada
  temporal del kernel en el momento de lanzarlo.
 
+> **Guía de entrenamiento obligatoria:** [`docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md`](../../docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md)
+> — `transformers` v5, LoRA 16-bit, una GPU T4, packing automático, máscara de respuestas y GGUF.
+
 ## Kernels
 
 | Kernel | Tipo | Uso |
 |---|---|---|
-| `recargarcod/kitsune-1-0-flywheel-recargarcod` | Notebook privado | **Beta manual** del 25/12/2026 con el seed de 10k (7.000 nuevas + 3.000 base). Versión 3 cometida en Kaggle; terminó en `COMPLETE` y publicó `1.1.0`. |
-| `recargarcod/kitsune-flywheel-weekly` | Script kernel privado | Kernel semanal generado por `.github/workflows/autotrain.yml` (`variable KAGGLE_KERNEL`). El workflow lo actualiza y lo lanza; no se ejecuta desde el repo público directamente. |
+| `recargarcod/kitsune-1-0-flywheel-recargarcod` | Notebook privado | **Beta manual** del 25/12/2026 con el seed de 10k (7.000 nuevas + 3.000 base). Publicó el `1.1.0` tool-only, retirado después por romper la conversación general. |
+| `recargarcod/kitsune-flywheel-weekly` | Kernel **notebook** privado | Kernel semanal generado por `.github/workflows/autotrain.yml` (`variable KAGGLE_KERNEL`). El workflow lo actualiza y lo lanza; no se ejecuta desde el repo público directamente. (El tipo `script` fallaba en Kaggle en la fase `nbconvert`; por eso se genera un `.ipynb` de una celda.) |
 
 ## Flujo autónomo semanal (GitHub Actions → Kaggle → HF)
 
 `.github/workflows/autotrain.yml` (domingos 03:00 UTC o `workflow_dispatch`):
 
-1. Genera una carpeta temporal con `kaggle_train.py` y `kernel-metadata.json` reales usando:
+1. Genera una carpeta temporal con `kaggle_train.ipynb` (notebook de una celda con
+   `kaggle_train.py` inyectado) y `kernel-metadata.json` reales usando:
    - variables de repositorio: `KAGGLE_KERNEL`, `HF_DATASET_REPO`, `HF_MODEL_REPO`;
    - secretos: `KAGGLE_API_TOKEN`, `HF_TOKEN`.
 2. Inyecta `HF_TOKEN` solo en el código del kernel **privado** que sube a Kaggle (nunca en el
@@ -30,12 +34,22 @@ Este directorio contiene el runner de Kaggle y la metadata del kernel semanal. E
      `FORZAR_ENTRENAMIENTO=1` (input `forzar` en `workflow_dispatch`) permite una mejora
      crítica con menos datos;
    - **replay acumulativo**: cada entrenamiento usa hasta `MAX_COMUNIDAD` (7000) ejemplos de
-     comunidad = nuevas aceptadas + historial `curated/**` muestreado, más 30 % de base curada;
-     después archiva las nuevas aceptadas en `curated/AAAA-MM-DD_<ts>.jsonl` para que el modelo
-     evolucione sin olvidar lo aprendido. `curated/seed_10k.jsonl` es el historial del `1.1.0`;
-   - entrena 1 época desde `unsloth/Qwen3.5-0.8B` (LoRA 16-bit recomendado; fallback 4-bit),
-     evalúa antes/después sobre las 112 tareas de `eval_set.jsonl`, exporta GGUF `q4_k_m`
+     comunidad = nuevas aceptadas + historial `curated/**` muestreado, más base curada
+     (`base_curada_4500.jsonl` > `base_curada_3k.jsonl` > `base_curada.jsonl`) y un colchón
+     mínimo del **25% de ejemplos generales** (`PROPORCION_GENERAL_MIN=0.25`); después archiva
+     las nuevas aceptadas en `curated/AAAA-MM-DD_<ts>.jsonl` para que el modelo evolucione sin
+     olvidar lo aprendido;
+   - instala `unsloth`/`unsloth_zoo`, `trl==0.22.2`, `transformers>=5.2,<6` (Qwen3.5 exige v5),
+     `tokenizers` 0.22–0.23, `torchao>=0.16.0`, `torchvision`/`pillow` y ejecuta
+     `unsloth install-kernels`; fija `CUDA_VISIBLE_DEVICES=0` para entrenar en una sola T4
+     (`KITSUNE_ALL_GPUS=1` deja todas visibles);
+   - entrena 1 época desde `unsloth/Qwen3.5-0.8B` con LoRA 16-bit (recomendado por Unsloth para
+     Qwen3.5; sin fallback silencioso a 4-bit), `r=16/alpha=16`, batch efectivo 16 (2×8),
+     `lr=2e-4`, `MAX_LEN=2048` (override por entorno), packing automático, warmup ~5%, máscara de
+     respuestas verificada y exporta GGUF `q4_k_m`
      (`Kitsune-1.0-0.8B-Q4_K_M.gguf` + `mmproj`), calcula SemVer y publica en HF;
+   - evalúa antes/después sobre las **136 tareas** de `eval_set.jsonl` (100 de código + 36
+     generales; las generales exigen responder sin tool calls);
    - actualiza `state/version.json`, `state/ultima_publicacion.json` y
      `reports/eval_reporte_latest.json` del dataset privado.
 
@@ -46,11 +60,21 @@ lo activaba al detectar `seed_10k.jsonl` + `base_curada_3k.jsonl`). El runner p�
 tiene el modo seed desactivado por defecto para que las corridas semanales procesen el inbox de
 la comunidad y no vuelvan a entrenar el seed.
 
-Archivos del dataset privado usados por la beta:
+Archivos del dataset privado para el entrenamiento manual:
 
-- `seed_10k.jsonl` (7.000 trayectorias nuevas), `base_curada_3k.jsonl` (3.000 base),
-  `eval_set.jsonl` (100 código + 12 generales), `seed_manifest.json`.
-- El script que los genera es `brain-pipeline/scripts/generar_seed_10k.py`.
+- **15k (recomendado)**: `seed_15k.jsonl` (10.500 nuevas, ~27% general) +
+  `base_curada_4500.jsonl` (4.500 base, ~36% general) = 15.000 filas (~30% general) y
+  `eval_set.jsonl` (100 código + 36 generales). Se generan con
+  `python brain-pipeline/scripts/generar_seed_10k.py --nuevas 10500 --base 4500`.
+- **10k (compatibilidad semanal)**: `seed_10k.jsonl` + `base_curada_3k.jsonl`.
+- El kernel elige automáticamente el par 15k si existe (`KITSUNE_SEED_FILE` /
+  `KITSUNE_BASE_SEED_FILE` permiten forzar otro par); el modo seed solo se activa con
+  `KITSUNE_SEED_MODE=1`.
+- El script que los genera es `brain-pipeline/scripts/generar_seed_10k.py`; incluye la familia
+  `general_chat` (sin herramientas) y excluye `invalid_json` del entrenamiento.
+- Antes del primer entrenamiento desde la base se reemplaza `curated/seed_10k.jsonl` por el nuevo
+  seed y se resetea `state/version.json` a `{"version": "1.0.0"}` para que el primer modelo
+  corregido se publique como `1.1.0`.
 
 ## Ejecución manual de una corrida semanal
 
@@ -69,8 +93,19 @@ temporal privada.
 
 ## Notas técnicas
 
+- Antes de cambiar hiperparámetros o dependencias de entrenamiento, consulta
+  `docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md` (consejos oficiales de Unsloth para Qwen3.5-0.8B).
+- **Reset a base 1.0.0**: el kernel por defecto entrena desde `unsloth/Qwen3.5-0.8B`; los
+  clientes usan por defecto la base limpia `unsloth/Qwen3.5-0.8B-GGUF` y solo adoptan
+  `recargarcod1/Kitsune-1.0-0.8B-GGUF` si se define `KITSUNE_MODEL_REPO` (o cuando el repo
+  comunitario tenga una versión corregida y se vuelva a activar).
+- **Los kernels de tipo `script` fallan en Kaggle** (`nbconvert` intenta leer el `.py` como
+  notebook): el workflow y el lanzamiento manual generan un `.ipynb` de una celda
+  (`kernel_type: notebook`, `code_file: kaggle_train.ipynb`).
 - La cuenta de Kaggle debe tener teléfono verificado y cierta antigüedad para ejecutar kernels;
-  la beta ya se ejecutó correctamente en T4 x2.
+  la beta ya se ejecutó correctamente en T4 x2. El kernel de 15k se lanza con el mismo
+  `kaggle kernels push -p <carpeta-generada> --accelerator NvidiaTeslaT4` inyectando
+  `KITSUNE_SEED_MODE=1` y el `HF_TOKEN` en la copia privada.
 - Los outputs del job se consultan con `python -m kaggle kernels status <kernel>` y
   `python -m kaggle kernels output <kernel> -p <dir>`.
 - El `HF_TOKEN` debe tener permiso de escritura sobre el dataset privado y el repo de modelo.

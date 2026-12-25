@@ -114,6 +114,13 @@ impl PersistedSession {
                         }
                         tool.cmd_preview = redact_secrets(&tool.cmd_preview);
                         tool.output = redact_secrets(&tool.output);
+                        // Redactar secretos también en el diff (before/after) de
+                        // la tool card. Las regex son conservadoras: no alteran
+                        // código, rutas ni URLs normales.
+                        if let Some(diff) = &mut tool.diff {
+                            diff.before = redact_secrets(&diff.before);
+                            diff.after = redact_secrets(&diff.after);
+                        }
                         // Atajo por bytes: si en bytes no supera el tope, en chars tampoco.
                         if tool.output.len() > MAX_PERSISTED_TOOL_OUTPUT_CHARS {
                             tool.output = tool
@@ -162,9 +169,11 @@ pub const MAX_PERSISTED_CHECKPOINTS_PER_SESSION: usize = 8;
 
 const REDACTED: &str = "[REDACTADO]";
 
-/// Tokens con prefijo reconocible (`sk-…`, `nvapi-…`, `ghp-…`, `xoxb-…`, …).
+/// Tokens con prefijo reconocible (`sk-…`/`sk_…`, `nvapi-…`, `ghp-…`,
+/// `xoxb-…`, `hf_…`/ `hf-…`, …). El separador acepta `-` o `_` para cubrir
+/// `hf_…` (HuggingFace) sin alterar identificadores de código cortos.
 static SECRET_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(?:sk|nvapi|ghp|gho|ghs|github_pat|xox[baprs])-[A-Za-z0-9_\-]{12,}\b")
+    Regex::new(r"\b(?:sk|nvapi|ghp|gho|ghs|github_pat|xox[baprs]|hf)[_-][A-Za-z0-9_\-]{12,}\b")
         .expect("regex estática de tokens")
 });
 /// Cabeceras `Authorization: Bearer <token>`.
@@ -352,23 +361,40 @@ fn write_job(job: &SaveJob) {
 }
 
 /// Canal global hacia el hilo escritor; se crea perezosamente una sola vez.
-/// Si el hilo no pudo arrancar guarda `None` y los llamadores caen a escritura
-/// síncrona.
+/// Si el hilo no pudo arrancar no se cachea `None` para siempre: las llamadas
+/// posteriores reintentan la inicialización.
 static SAVE_TX: OnceLock<Option<Sender<SaveJob>>> = OnceLock::new();
+/// Protege el arranque del hilo escritor para no duplicarlo si varias llamadas
+/// llegan a la vez antes de que se cachee el sender.
+static SAVE_INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn save_sender() -> Option<&'static Sender<SaveJob>> {
-    SAVE_TX
-        .get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<SaveJob>();
-            match std::thread::Builder::new()
-                .name("kitsune-session-saver".into())
-                .spawn(move || session_saver_loop(rx))
-            {
-                Ok(_) => Some(tx),
-                Err(_) => None,
-            }
-        })
-        .as_ref()
+    // Fast path: ya hay un sender listo.
+    if let Some(sender) = SAVE_TX.get().and_then(Option::as_ref) {
+        return Some(sender);
+    }
+    let _guard = SAVE_INIT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Doble comprobación bajo el candado: otro hilo pudo inicializar mientras
+    // esperábamos.
+    if let Some(sender) = SAVE_TX.get().and_then(Option::as_ref) {
+        return Some(sender);
+    }
+    let (tx, rx) = mpsc::channel::<SaveJob>();
+    let sender = match std::thread::Builder::new()
+        .name("kitsune-session-saver".into())
+        .spawn(move || session_saver_loop(rx))
+    {
+        Ok(_handle) => Some(tx),
+        Err(_) => None,
+    };
+    // Solo cachear si arrancó el hilo: si falló, no se guarda `None` para que
+    // las llamadas posteriores puedan reintentar.
+    if sender.is_some() {
+        let _ = SAVE_TX.set(sender);
+    }
+    SAVE_TX.get().and_then(Option::as_ref)
 }
 
 /// Bucle del hilo escritor: coalesce los trabajos pendientes (gana el snapshot
@@ -834,6 +860,16 @@ mod tests {
     }
 
     #[test]
+    fn save_sender_cache_exito_y_reutiliza_mismo_sender() {
+        let tx1 = save_sender().expect("el hilo escritor debe arrancar");
+        let tx2 = save_sender().expect("se reutiliza el sender cacheado");
+        assert!(
+            std::ptr::eq(tx1, tx2),
+            "debe devolver el mismo sender cacheado en llamadas posteriores"
+        );
+    }
+
+    #[test]
     fn json_corrupto_se_respalda_en_bak() {
         let (dir, path) = temp_path("corrupt-bak");
         std::fs::create_dir_all(&dir).unwrap();
@@ -861,6 +897,8 @@ mod tests {
         assert_eq!(redact_secrets("nvapi-1234567890abcdef"), "[REDACTADO]");
         assert_eq!(redact_secrets("ghp-abcdefghijkl"), "[REDACTADO]");
         assert_eq!(redact_secrets("xoxb-1234567890-abcdef"), "[REDACTADO]");
+        assert_eq!(redact_secrets("hf_abcdefghijklmnop"), "[REDACTADO]");
+        assert_eq!(redact_secrets("hf-abcdefghijklmnop"), "[REDACTADO]");
         assert_eq!(
             redact_secrets("Authorization: Bearer abcdefghijklmnop.qrstuvwx-yz_1234"),
             "Authorization: Bearer [REDACTADO]"
@@ -880,6 +918,41 @@ mod tests {
         // Textos normales (código, rutas, URLs, valores cortos) no se tocan.
         let normal = "fn main() {\n    let path = \"src/main.rs\";\n    let url = \"https://example.com/api/v1?lang=es&limit=20\";\n    let token = next_token();\n    let password = \"demo\";\n}\n";
         assert_eq!(redact_secrets(normal), normal);
+    }
+
+    #[test]
+    fn sanitize_redacta_secretos_en_diff_before_y_after() {
+        let mut session = sample_session();
+        if let UiMessage::Assistant { tools, .. } = &mut session.messages[1] {
+            tools[0].diff = Some(DiffInfo {
+                path: "src/main.rs".into(),
+                before: "let key = sk-abcdefghijklmnop;\nlet tok = hf_abcdefghijklmnop;\n".into(),
+                after:
+                    "let url = \"https://example.com/api\";\nlet pat = github_pat_xyz1234567890;\n"
+                        .into(),
+                added: 2,
+                removed: 2,
+            });
+        }
+        session.sanitize();
+        match &session.messages[1] {
+            UiMessage::Assistant { tools, .. } => {
+                let diff = tools[0].diff.as_ref().expect("diff");
+                assert_eq!(
+                    diff.before,
+                    "let key = [REDACTADO];\nlet tok = [REDACTADO];\n"
+                );
+                assert_eq!(
+                    diff.after,
+                    "let url = \"https://example.com/api\";\nlet pat = [REDACTADO];\n"
+                );
+                // El resto de la tarjeta sigue intacta.
+                assert_eq!(diff.path, "src/main.rs");
+                assert_eq!(diff.added, 2);
+                assert_eq!(diff.removed, 2);
+            }
+            other => panic!("esperaba Assistant, llegó {other:?}"),
+        }
     }
 
     #[test]

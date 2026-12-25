@@ -69,12 +69,11 @@ impl Attachment {
         format!("data:{};base64,{}", self.mime, self.data_base64)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_image(&self) -> bool {
         self.kind == AttachmentKind::Image
     }
 
-    #[allow(dead_code)]
     pub fn is_video(&self) -> bool {
         self.kind == AttachmentKind::Video
     }
@@ -520,14 +519,6 @@ impl ContextManager {
             + b.repo_map_tokens
             + b.mcp_tokens;
         b
-    }
-
-    /// Comprueba si el contexto supera el umbral de auto-compactación.
-    /// El bucle principal calcula `estimate_all` una sola vez por iteración y
-    /// compara contra `threshold()`; se conserva este helper para otros usos.
-    #[allow(dead_code)]
-    pub fn needs_compaction(&self, tools_tokens: usize) -> bool {
-        self.estimate_all(tools_tokens) > self.threshold()
     }
 
     /// Poda salidas antiguas de herramientas: nunca toca los últimos 6 mensajes

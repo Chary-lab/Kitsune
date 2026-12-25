@@ -184,10 +184,11 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 type MemoryCacheKey = (PathBuf, bool);
+type MemoryCacheValue = (FileStamp, Option<MemoryItem>);
+type MemoryCache = HashMap<MemoryCacheKey, MemoryCacheValue>;
 
-fn memory_file_cache() -> &'static Mutex<HashMap<MemoryCacheKey, (FileStamp, Option<MemoryItem>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<MemoryCacheKey, (FileStamp, Option<MemoryItem>)>>> =
-        OnceLock::new();
+fn memory_file_cache() -> &'static Mutex<MemoryCache> {
+    static CACHE: OnceLock<Mutex<MemoryCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

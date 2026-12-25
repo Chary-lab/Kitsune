@@ -970,7 +970,7 @@ fn step_permissions(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
         )
     } else {
         (
-            "A?n sin modelo: podr?s conectar un proveedor y descubrir modelos m?s tarde en Ajustes ? Proveedores."
+            "Aún sin modelo: podrás conectar un proveedor y descubrir modelos más tarde en Ajustes → Proveedores."
                 .to_string(),
             theme::text_faint(),
             IconName::Info,
@@ -1126,7 +1126,7 @@ fn step_permissions(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                         .text_color(theme::text_muted())
                         .whitespace_normal()
                         .line_height(px(16.))
-                        .child("A?n no hay modelos visibles. Vuelve al paso anterior, conecta un proveedor y pulsa ?Guardar y descubrir modelos?. Tambi?n puedes terminar la gu?a y configurarlo despu?s en Ajustes ? Proveedores."),
+                        .child("Aún no hay modelos visibles. Vuelve al paso anterior, conecta un proveedor y pulsa «Guardar y descubrir modelos». También puedes terminar la guía y configurarlo después en Ajustes → Proveedores."),
                 ),
         );
     } else if visible_models > 0 && probe_done == 0 {

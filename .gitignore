@@ -29,7 +29,7 @@ proposals/
 models_cache.json
 *.log
 
-# Data Flywheel (salidas de runtime y cachÃ© local)
+# Data Flywheel (salidas de runtime y caché local)
 brain-pipeline/data/raw/
 brain-pipeline/data/estado/
 brain-pipeline/data/nuevas_unicas.jsonl
@@ -37,7 +37,9 @@ brain-pipeline/data/reporte_*.json
 brain-pipeline/data/train_mix.jsonl
 brain-pipeline/data/entrenamiento.json
 brain-pipeline/data/seed_10k.jsonl
+brain-pipeline/data/seed_15k.jsonl
 brain-pipeline/data/base_curada_3k.jsonl
+brain-pipeline/data/base_curada_4500.jsonl
 brain-pipeline/data/eval_set.jsonl
 brain-pipeline/data/seed_manifest.json
 brain-pipeline/out/
@@ -46,8 +48,6 @@ brain-pipeline/__pycache__/
 brain-pipeline/scripts/__pycache__/
 brain-pipeline/worker/node_modules/
 brain-pipeline/worker/.wrangler/
-
-# Solo local (no se publica en el repo)\n/AGENTS.md\n/.kitsune/\n/deploy.local.md\n
 
 # Solo local (no se publica en el repo)
 /AGENTS.md

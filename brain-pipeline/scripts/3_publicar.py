@@ -14,6 +14,11 @@ Versionado SemVer del modelo (base ``1.0.0``):
 La versión anterior se lee de ``state/version.json`` del dataset (copiado a ``data/estado``)
 y la nueva se guarda en ``flywheel_meta.json``, ``version.json`` del repo de modelo, la model
 card y ``state/version.json`` del dataset.
+
+Puerta de calidad (``EVAL_MIN_DELTA``, por defecto ``0.0``; ``EVAL_MIN_GENERAL_SIN_TOOLS``,
+por defecto ``0.85``): si el entrenamiento no mejora ``score_global`` o el modelo empieza a
+llamar herramientas en conversación general, el GGUF **no se publica** y se conserva la
+versión anterior. Para publicar sin evaluación explícitamente: ``EVAL_PERMITIR_SIN_EVAL=1``.
 """
 from __future__ import annotations
 
@@ -107,6 +112,32 @@ def leer_delta_eval(out_dir: Path) -> float | None:
         except (TypeError, ValueError):
             return None
     return None
+
+
+def evaluacion_aprobada(out_dir: Path) -> tuple[bool, str]:
+    """Puerta de calidad antes de publicar un GGUF entrenado."""
+    reporte = cargar_json(out_dir / "eval_reporte.json", {}) or {}
+    delta = leer_delta_eval(out_dir)
+    if delta is None:
+        if env("EVAL_PERMITIR_SIN_EVAL", "0").strip().lower() in {"1", "true", "yes", "si", "sí"}:
+            return True, "sin evaluación (permitido por EVAL_PERMITIR_SIN_EVAL=1)"
+        return False, "falta eval_reporte.json con score_global; no se publica sin medir"
+    min_delta = float(env("EVAL_MIN_DELTA", "0.0"))
+    if delta < min_delta:
+        return False, f"score_global regresó {delta * 100:+.1f} pts (mínimo {min_delta * 100:+.1f})"
+    despues = reporte.get("despues") or {}
+    antes = reporte.get("antes") or {}
+    sin_tools = despues.get("general_sin_tools_rate")
+    antes_sin = antes.get("general_sin_tools_rate")
+    min_sin = float(env("EVAL_MIN_GENERAL_SIN_TOOLS", "0.85"))
+    if isinstance(sin_tools, (int, float)) and isinstance(antes_sin, (int, float)):
+        if antes_sin > 0.0 and float(sin_tools) < min_sin:
+            return (
+                False,
+                f"general_sin_tools_rate={float(sin_tools):.2f} < {min_sin:.2f} "
+                "(el modelo llama herramientas en conversación general)",
+            )
+    return True, f"evaluación aprobada (score_global {delta * 100:+.1f} pts)"
 
 
 def tarjeta_modelo(meta: dict, archivo: str) -> str:
@@ -269,23 +300,37 @@ def main() -> None:
         "delta_score": delta,
     }
     subida = None
+    rechazo = None
     if entrenado and not args.sin_publicar_modelo:
         if not repo_modelo:
             raise SystemExit("Falta HF_MODEL_REPO (repo destino del GGUF) para publicar el modelo.")
-        version_nueva, motivo = calcular_version(version_previa, delta)
-        info_version.update({"anterior": version_previa, "motivo": motivo, "delta_score": delta})
-        subida = subir_modelo(api, repo_modelo, out_dir, version_nueva, info_version)
-        guardar_json(
-            ESTADO / "version.json",
-            {
-                "version": version_nueva,
-                "anterior": version_previa,
-                "motivo": motivo,
-                "delta_score": delta,
-                "fecha_utc": ahora_utc(),
-            },
-        )
-        print(f"[3/3] Versión SemVer: {version_previa} → {version_nueva} ({motivo})", flush=True)
+        aprobada, motivo_eval = evaluacion_aprobada(out_dir)
+        if aprobada:
+            version_nueva, motivo = calcular_version(version_previa, delta)
+            info_version.update({"anterior": version_previa, "motivo": motivo, "delta_score": delta})
+            subida = subir_modelo(api, repo_modelo, out_dir, version_nueva, info_version)
+            guardar_json(
+                ESTADO / "version.json",
+                {
+                    "version": version_nueva,
+                    "anterior": version_previa,
+                    "motivo": motivo,
+                    "delta_score": delta,
+                    "fecha_utc": ahora_utc(),
+                },
+            )
+            print(f"[3/3] Versión SemVer: {version_previa} → {version_nueva} ({motivo})", flush=True)
+        else:
+            rechazo = motivo_eval
+            version_nueva = version_previa
+            info_version.update(
+                {
+                    "anterior": version_previa,
+                    "motivo": f"rechazado por evaluación: {motivo_eval}",
+                    "delta_score": delta,
+                }
+            )
+            print(f"[3/3] Modelo NO publicado: {motivo_eval}. Se conserva v{version_previa}.", flush=True)
 
     publicacion = {
         "fecha_utc": ahora_utc(),
@@ -296,6 +341,8 @@ def main() -> None:
         "eval_delta_score": delta,
         "entrenado": bool(entrenado and subida),
         "modelo": subida,
+        "rechazado": bool(rechazo),
+        "rechazo_motivo": rechazo,
         "procesados": len(procesados),
     }
     guardar_json(ESTADO / "ultima_publicacion.json", publicacion)

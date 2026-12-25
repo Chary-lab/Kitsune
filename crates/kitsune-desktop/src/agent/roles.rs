@@ -130,7 +130,7 @@ pub enum SubagentRole {
 }
 
 /// Herramientas de solo lectura permitidas a Explorador (y en modo PLAN).
-const SUBAGENT_READ_TOOLS: [&str; 8] = [
+const SUBAGENT_READ_TOOLS: [&str; 9] = [
     "blood_map",
     "blood_grep",
     "blood_find",
@@ -139,15 +139,17 @@ const SUBAGENT_READ_TOOLS: [&str; 8] = [
     "skill",
     "web_search",
     "web_fetch",
+    "process_list",
 ];
 /// Herramientas de escritura/ejecución/verificación.
-const SUBAGENT_WRITE_TOOLS: [&str; 6] = [
+const SUBAGENT_WRITE_TOOLS: [&str; 7] = [
     "edit_file",
     "write_file",
     "create_project",
     "exec_shell",
     "blood_verify",
     "blood_run",
+    "process_kill",
 ];
 
 impl SubagentRole {
@@ -158,7 +160,7 @@ impl SubagentRole {
     ];
 
     /// Identificador estable (minúsculas) para prompts/telemetría.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn id(self) -> &'static str {
         match self {
             SubagentRole::General => "general",
@@ -428,8 +430,13 @@ where
         let same_provider = current_provider == Some(spec.provider_label.as_str());
         let better = match best {
             None => true,
-            Some((_, best_score, best_same)) => {
-                score > best_score || (score == best_score && same_provider && !best_same)
+            Some((best_spec, best_score, best_same)) => {
+                score > best_score
+                    || (score == best_score && !spec.is_local() && best_spec.is_local())
+                    || (score == best_score
+                        && spec.is_local() == best_spec.is_local()
+                        && same_provider
+                        && !best_same)
             }
         };
         if better {
@@ -711,6 +718,7 @@ mod tests {
             "skill",
             "web_search",
             "web_fetch",
+            "process_list",
         ] {
             assert!(
                 SubagentRole::Explorer.tool_allowed(tool, false),
@@ -728,6 +736,7 @@ mod tests {
             "exec_shell",
             "blood_verify",
             "blood_run",
+            "process_kill",
             "x",
         ] {
             assert!(!SubagentRole::Explorer.tool_allowed(tool, false));
@@ -740,6 +749,8 @@ mod tests {
             "blood_json",
             "read_file",
             "skill",
+            "process_list",
+            "process_kill",
             "edit_file",
             "write_file",
             "create_project",

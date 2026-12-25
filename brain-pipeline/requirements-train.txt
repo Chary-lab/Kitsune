@@ -1,14 +1,22 @@
-# Fase 2 — entrenamiento (requiere GPU NVIDIA CUDA; Unsloth)
---extra-index-url https://download.pytorch.org/whl/cu124
-torch>=2.5
-unsloth>=2025.3
-unsloth_zoo>=2025.3
-trl>=0.12
+# Fase 2 — entrenamiento de Qwen3.5-0.8B (requiere GPU NVIDIA CUDA; Unsloth)
+# Guía: docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md
+# Qwen3.5 EXIGE transformers v5; versiones alineadas con el notebook oficial
+# Qwen3.5-0.8B Vision de Unsloth (trl==0.22.2, tokenizers 0.22–0.23, torchao>=0.16).
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch>=2.8
+torchvision
+unsloth>=2026.2
+unsloth_zoo>=2026.2
+trl==0.22.2
+transformers>=5.2,<6
+tokenizers>=0.22.0,<=0.23.0
 peft>=0.13
-transformers>=4.50
 datasets>=2.20
 accelerate>=1.0
 huggingface_hub>=0.26
+bitsandbytes
 sentencepiece
 protobuf
 gguf
+pillow
+torchao>=0.16.0

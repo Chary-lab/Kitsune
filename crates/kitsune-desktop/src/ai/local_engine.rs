@@ -2,11 +2,11 @@
 //! servido por el host embebido **Kitsune Power** (`llama.cpp` vía `llama-cpp-2` + GGUF).
 //!
 //! - Todo corre compilado dentro del binario (sin `ollama`, `llama-server` ni binarios externos).
-//! - La primera vez descarga la base limpia `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde Hugging
-//!   Face con progreso hacia la UI (`LocalProgress`) y la cachea en `<state_dir>/models/` bajo la
-//!   identidad Kitsune 1.0.0-0.8B. Si se configura el repo comunitario del Flywheel
-//!   (`KITSUNE_MODEL_REPO`), descarga `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza al cambiar
-//!   la revisión `main`.
+//! - Por defecto se usa la **base limpia** `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde
+//!   `unsloth/Qwen3.5-0.8B-GGUF`, con progreso hacia la UI (`LocalProgress`) y caché en
+//!   `<state_dir>/models/` bajo la identidad Kitsune 1.0.0-0.8B. El repo comunitario del
+//!   Flywheel (`KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO`) es opt-in: descarga
+//!   `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza al cambiar la revisión `main`.
 //! - GPU/CPU automático: si el binario se compiló con `--features gpu-cuda` / `gpu-metal` y se
 //!   detecta NVIDIA (`nvcuda.dll` / `libcuda.so`) o Apple Metal, se descargan capas a la GPU;
 //!   si falla o no existe, se cae silenciosamente a CPU multihilo.
@@ -17,7 +17,7 @@
 //!   el turno como `en_bucle` (el evaluador del Data Flywheel lo descarta).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ use tokio::sync::mpsc;
 use crate::agent::client::{CancelFlag, ChatRequest, LlmError, StreamEvent, StreamOutcome};
 use crate::agent::context::Role;
 use crate::agent::events::LocalModelPhase;
+use crate::agent::models::TokenUsage;
 
 /// Repo GGUF base por defecto (cero configuración, primera ejecución): base limpia.
 pub const BASE_MODEL_REPO: &str = "unsloth/Qwen3.5-0.8B-GGUF";
@@ -41,9 +42,6 @@ pub const BASE_MODEL_REPO: &str = "unsloth/Qwen3.5-0.8B-GGUF";
 pub const BASE_MODEL_FILE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
 /// Nombre del GGUF comunitario (Kitsune 1.0.0-0.8B) publicado por el Data Flywheel.
 pub const KITSUNE_MODEL_FILE: &str = "Kitsune-1.0-0.8B-Q4_K_M.gguf";
-/// Repo comunitario por defecto para Kitsune Power (auto-actualización sin configuración).
-pub const DEFAULT_COMMUNITY_MODEL_REPO: &str = "recargarcod1/Kitsune-1.0-0.8B-GGUF";
-
 /// Presupuesto máximo de pensamiento por bloque `…` (en tokens aproximados).
 pub const THINK_BUDGET_TOKENS: usize = 300;
 /// Aproximación de caracteres por token para medir el pensamiento en streaming.
@@ -56,6 +54,9 @@ const MAX_DROP_AFTER_BRAKE_CHARS: usize = 6_000;
 const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
 /// Contexto máximo del motor local (coincide con `models.rs` para compactar a tiempo).
 const LOCAL_CONTEXT_TOKENS: u32 = 8_192;
+/// Tiempo máximo sin recibir un chunk nuevo del hilo de generación antes de
+/// considerar el turno bloqueado y devolver un error de protocolo (segundos).
+const STREAM_CHUNK_TIMEOUT_SECS: u64 = 150;
 /// Tamaño máximo de lote de prompt por decode (memoria estable en CPU/GPU).
 const PROMPT_BATCH_TOKENS: usize = 512;
 const OPEN_THINK: &str = concat!("<", "think", ">");
@@ -129,12 +130,13 @@ struct ModelSource {
 
 impl ModelSource {
     /// Fuente efectiva del GGUF: `KITSUNE_MODEL_REPO` (repo comunitario del Flywheel) y
-    /// `KITSUNE_MODEL_FILE`, o la base `unsloth/Qwen3.5-0.8B-GGUF`. `HF_TOKEN` se usa si el
-    /// repo es privado.
+    /// `KITSUNE_MODEL_FILE`, o por defecto la **base limpia** `unsloth/Qwen3.5-0.8B-GGUF`.
+    /// El repo comunitario es opt-in hasta que el reentrenamiento publique un modelo corregido.
+    /// `HF_TOKEN` se usa si el repo es privado.
     fn from_env() -> Self {
         let repo = env_nonempty("KITSUNE_MODEL_REPO")
             .or_else(|| env_nonempty("KITSUNE_COMMUNITY_MODEL_REPO"))
-            .unwrap_or_else(|| DEFAULT_COMMUNITY_MODEL_REPO.to_string());
+            .unwrap_or_else(|| BASE_MODEL_REPO.to_string());
         let file = env_nonempty("KITSUNE_MODEL_FILE").unwrap_or_else(|| {
             if repo == BASE_MODEL_REPO {
                 BASE_MODEL_FILE.to_string()
@@ -185,7 +187,7 @@ fn device_label() -> String {
 }
 
 /// Detección silenciosa de GPU NVIDIA: `nvcuda.dll` en Windows o `libcuda.so*` en Linux.
-#[allow(dead_code)]
+#[cfg(any(test, feature = "gpu-cuda"))]
 pub fn detect_nvidia_gpu() -> bool {
     #[cfg(windows)]
     {
@@ -224,7 +226,7 @@ pub fn detect_nvidia_gpu() -> bool {
 }
 
 /// Detección silenciosa de Apple Metal (macOS con framework Metal presente).
-#[allow(dead_code)]
+#[cfg(any(test, feature = "gpu-metal"))]
 pub fn detect_apple_metal() -> bool {
     PathBuf::from("/System/Library/Frameworks/Metal.framework").is_dir()
 }
@@ -317,7 +319,11 @@ async fn resolve_revision(
 }
 
 /// Busca un GGUF ya descargado para usar sin red (prefiere la revisión anotada).
-fn gguf_en_cache(dir: &std::path::Path, file: &str, cached_rev: Option<&str>) -> Option<(PathBuf, String)> {
+fn gguf_en_cache(
+    dir: &std::path::Path,
+    file: &str,
+    cached_rev: Option<&str>,
+) -> Option<(PathBuf, String)> {
     if let Some(rev) = cached_rev {
         let candidate = dir.join(format!("{rev}__{file}"));
         if candidate.is_file() {
@@ -378,7 +384,9 @@ async fn prepare_model(
     let revision = match resolve_revision(&client, source, token.as_deref()).await {
         Ok(revision) => revision,
         Err(err) => {
-            if let Some((path, cached)) = gguf_en_cache(&dir, &source.file, cached_revision.as_deref()) {
+            if let Some((path, cached)) =
+                gguf_en_cache(&dir, &source.file, cached_revision.as_deref())
+            {
                 // Sin red pero con el modelo ya descargado: se usa la caché tal cual.
                 let bytes = path.metadata().map(|meta| meta.len()).unwrap_or(0);
                 on_progress(LocalProgress {
@@ -549,10 +557,7 @@ async fn prepare_model(
 }
 
 /// Carga el GGUF en `llama.cpp`, descargando capas a GPU si `use_gpu` está activo.
-async fn load_model(
-    prepared: &PreparedModel,
-    use_gpu: bool,
-) -> Result<LlamaModel, String> {
+async fn load_model(prepared: &PreparedModel, use_gpu: bool) -> Result<LlamaModel, String> {
     let backend = backend().map_err(|err| clean_error(&err.to_string()))?;
     let model_path = prepared.model_path.clone();
     tokio::task::spawn_blocking(move || {
@@ -814,124 +819,60 @@ pub async fn prefetch_update_if_any() -> Result<Option<UpdateInfo>, LlmError> {
     Ok(None)
 }
 
-/// Detecta saludos, agradecimientos o despedidas cortas para responder sin herramientas.
-/// El modelo local `1.1.0` se entrenó solo con trayectorias de tool calls y, sin este
-/// filtro, intenta buscar en la web o ejecutar shell incluso ante un simple «hola».
-fn es_social_simple(texto: &str) -> bool {
-    let limpio = texto.trim();
-    if limpio.is_empty() || limpio.chars().count() > 90 {
-        return false;
-    }
-    let normalizado: String = limpio
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'á' | 'à' | 'ä' | 'â' => 'a',
-            'é' | 'è' | 'ë' | 'ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' => 'u',
-            'ñ' => 'n',
-            c if c.is_alphanumeric() => c,
-            _ => ' ',
-        })
-        .collect();
-    let mut tokens = normalizado.split_whitespace().peekable();
-    if tokens.peek().is_none() {
-        return false;
-    }
-    tokens.all(|t| {
-        matches!(
-            t,
-            "hola"
-                | "buenas"
-                | "buenos"
-                | "buen"
-                | "dia"
-                | "dias"
-                | "tarde"
-                | "tardes"
-                | "noche"
-                | "noches"
-                | "que"
-                | "tal"
-                | "como"
-                | "estas"
-                | "esta"
-                | "vas"
-                | "hey"
-                | "hi"
-                | "hello"
-                | "saludos"
-                | "kitsune"
-                | "gracias"
-                | "muchas"
-                | "mil"
-                | "thanks"
-                | "thank"
-                | "you"
-                | "adios"
-                | "hasta"
-                | "luego"
-                | "pronto"
-                | "chao"
-                | "bye"
-                | "vale"
-                | "ok"
-                | "okey"
-                | "perfecto"
-                | "genial"
-                | "bien"
-                | "excelente"
-                | "claro"
-                | "por"
-                | "favor"
-                | "de"
-                | "nada"
-                | "gusto"
-                | "amigo"
-                | "amiga"
-        )
-    })
-}
-
-fn ultimo_mensaje_social(req: &ChatRequest) -> bool {
-    match req.messages.last() {
-        Some(msg) if msg.role == Role::User && msg.attachments.is_empty() => {
-            es_social_simple(&msg.content)
-        }
-        _ => false,
-    }
-}
-
-fn respuesta_social_fallback(texto: &str) -> &'static str {
-    let t = texto.to_lowercase();
-    if t.contains("gracias") || t.contains("thanks") {
-        "¡De nada! ¿En qué más puedo ayudarte?"
-    } else if t.contains("adios")
-        || t.contains("chao")
-        || t.contains("hasta")
-        || t.contains("bye")
-    {
-        "¡Hasta luego! Cuando quieras seguimos."
-    } else {
-        "¡Hola! ¿En qué puedo ayudarte hoy?"
-    }
-}
-
 /// Construye el prompt ChatML de Qwen3.5 con pensamiento activado a partir de la petición
 /// del harness. Los resultados de herramientas se envuelven en `<tool_response>` para
 /// coincidir con el formato usado al entrenar.
+/// Catálogo compacto de herramientas habilitadas para el prompt local.
+///
+/// Los proveedores HTTP reciben las definiciones en el campo `tools` de la
+/// petición; el motor local (llama.cpp) no tiene ese campo, así que las
+/// inyectamos en el bloque de sistema para que el modelo sepa qué herramientas
+/// existen, sus parámetros y el formato estricto de llamada. Respeta
+/// `include_tools`, `disabled_tools` y las herramientas MCP `extra_tools`.
+fn bloque_catalogo_herramientas(req: &ChatRequest) -> String {
+    if !req.include_tools {
+        return String::new();
+    }
+    let deshabilitada = |name: &str| req.disabled_tools.iter().any(|d| d == name);
+    let mut lineas: Vec<String> = Vec::new();
+    for spec in crate::blood::registry::specs() {
+        if deshabilitada(spec.name) {
+            continue;
+        }
+        let params = serde_json::to_string(&spec.parameters).unwrap_or_else(|_| "{}".to_string());
+        lineas.push(format!(
+            "- {}: {} | parameters: {params}",
+            spec.name, spec.description
+        ));
+    }
+    for extra in &req.extra_tools {
+        if deshabilitada(&extra.name) {
+            continue;
+        }
+        let params = serde_json::to_string(&extra.parameters).unwrap_or_else(|_| "{}".to_string());
+        lineas.push(format!(
+            "- {}: {} | parameters: {params}",
+            extra.name, extra.description
+        ));
+    }
+    if lineas.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\n# Herramientas disponibles\nPuedes invocar estas herramientas cuando necesites datos o acciones fuera de tu conocimiento. Para llamar a una herramienta responde exactamente con este formato y JSON estricto (sin texto dentro de la etiqueta):\n<tool_call>{{\"name\": \"<herramienta>\", \"arguments\": {{<argumentos JSON válidos>}}}}</tool_call>\nUsa solo herramientas de esta lista, con argumentos JSON estrictos, y espera el resultado antes de continuar.\n{}",
+        lineas.join("\n")
+    )
+}
+
 fn construir_prompt(req: &ChatRequest) -> String {
     let mut system_text = if req.project.trim().is_empty() {
         req.system.clone()
     } else {
         format!("{}\n\n{}", req.system, req.project)
     };
-    if ultimo_mensaje_social(req) {
-        system_text.push_str(
-            "\n\n# Instrucción prioritaria para este turno\nEl usuario solo te saluda, agradece o se despide. Responde directamente en texto, en español, con naturalidad; NO uses herramientas, NO busques en la web y NO verifiques el proyecto.",
-        );
+    let catalogo = bloque_catalogo_herramientas(req);
+    if !catalogo.is_empty() {
+        system_text.push_str(&catalogo);
     }
     let mut out = String::new();
     if !system_text.trim().is_empty() {
@@ -1009,6 +950,7 @@ fn construir_prompt(req: &ChatRequest) -> String {
 }
 
 /// Genera tokens con `llama.cpp` y los envía por el canal como texto UTF-8.
+#[allow(clippy::too_many_arguments)]
 fn generar_llama(
     model: Arc<LlamaModel>,
     prompt: String,
@@ -1016,6 +958,8 @@ fn generar_llama(
     cancel: CancelFlag,
     stop: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<Result<String, String>>,
+    prompt_tokens: Arc<AtomicUsize>,
+    completion_tokens: Arc<AtomicUsize>,
 ) {
     let result = (|| -> Result<(), String> {
         let backend = backend().map_err(|err| clean_error(&err.to_string()))?;
@@ -1031,6 +975,7 @@ fn generar_llama(
             .new_context(backend, ctx_params)
             .map_err(|err| clean_error(&err.to_string()))?;
         let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
+        prompt_tokens.store(tokens.len(), Ordering::Relaxed);
         let n_ctx = ctx.n_ctx() as usize;
         if tokens.len() >= n_ctx {
             return Err(format!(
@@ -1078,6 +1023,7 @@ fn generar_llama(
             if model.vocab().is_eog(token) {
                 break;
             }
+            completion_tokens.fetch_add(1, Ordering::Relaxed);
             pending.extend_from_slice(&model.vocab().token_to_piece(token, true, None));
             loop {
                 match std::str::from_utf8(&pending) {
@@ -1091,8 +1037,9 @@ fn generar_llama(
                     Err(err) => {
                         let valid = err.valid_up_to();
                         if valid > 0 {
-                            let text =
-                                std::str::from_utf8(&pending[..valid]).unwrap_or("").to_string();
+                            let text = std::str::from_utf8(&pending[..valid])
+                                .unwrap_or("")
+                                .to_string();
                             pending.drain(..valid);
                             if !text.is_empty() && tx.send(Ok(text)).is_err() {
                                 return Ok(());
@@ -1148,19 +1095,6 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err(LlmError::Cancelled);
     }
-    // Fast-path social: el modelo 1.1.0 se entrenó solo con tool calls y ante un simple
-    // «hola» intentaba buscar en la web o ejecutar shell. Responder saludos/agradecimientos/
-    // despedidas aquí evita herramientas, alucinaciones y cómputo innecesario.
-    if ultimo_mensaje_social(req) {
-        let texto = req
-            .messages
-            .last()
-            .map(|msg| respuesta_social_fallback(&msg.content))
-            .unwrap_or("¡Hola! ¿En qué puedo ayudarte hoy?");
-        on_event(StreamEvent::TextDelta(texto.to_string()));
-        on_event(StreamEvent::Done);
-        return Ok(StreamOutcome::default());
-    }
     let model = match ensure_model(cancel, on_progress).await {
         Ok(model) => model,
         Err(err) => {
@@ -1181,14 +1115,35 @@ where
     let prompt = construir_prompt(req);
     let max_new = req.max_tokens.clamp(64, 4096) as usize;
     let stop = Arc::new(AtomicBool::new(false));
+    let prompt_tokens = Arc::new(AtomicUsize::new(0));
+    let completion_tokens = Arc::new(AtomicUsize::new(0));
     let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, String>>();
     let cancel_bg = cancel.clone();
     let stop_bg = stop.clone();
+    let prompt_tokens_bg = prompt_tokens.clone();
+    let completion_tokens_bg = completion_tokens.clone();
     tokio::task::spawn_blocking(move || {
-        generar_llama(model, prompt, max_new, cancel_bg, stop_bg, tx);
+        generar_llama(
+            model,
+            prompt,
+            max_new,
+            cancel_bg,
+            stop_bg,
+            tx,
+            prompt_tokens_bg,
+            completion_tokens_bg,
+        );
     });
 
-    let outcome = StreamOutcome::default();
+    let build_outcome = || StreamOutcome {
+        usage: TokenUsage {
+            input_uncached_tokens: prompt_tokens.load(Ordering::Relaxed) as u64,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            completion_tokens: completion_tokens.load(Ordering::Relaxed) as u64,
+        },
+        saw_usage: true,
+    };
     let mut filter = ThinkFilter::default();
     let mut tool_tags = ToolTagExtractor::default();
     let mut emit_filtered = |event: StreamEvent| match event {
@@ -1210,11 +1165,25 @@ where
     // que aplique el presupuesto de 300 tokens y lo entregue como bloque `…`.
     filter.push_text(OPEN_THINK, &mut emit_filtered);
 
-    while let Some(item) = rx.recv().await {
+    loop {
         if cancel.load(Ordering::Relaxed) {
             stop.store(true, Ordering::Relaxed);
             return Err(LlmError::Cancelled);
         }
+        let recibido =
+            tokio::time::timeout(Duration::from_secs(STREAM_CHUNK_TIMEOUT_SECS), rx.recv()).await;
+        let item = match recibido {
+            Ok(Some(item)) => item,
+            Ok(None) => break,
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed);
+                filter.finish(&mut emit_filtered);
+                emit_filtered(StreamEvent::Done);
+                return Err(LlmError::Protocol(format!(
+                    "el motor local no respondió en {STREAM_CHUNK_TIMEOUT_SECS}s; generación interrumpida"
+                )));
+            }
+        };
         match item {
             Ok(text) => {
                 filter.push_text(&text, &mut emit_filtered);
@@ -1233,7 +1202,7 @@ where
     }
     filter.finish(&mut emit_filtered);
     emit_filtered(StreamEvent::Done);
-    Ok(outcome)
+    Ok(build_outcome())
 }
 
 /// Instalación silenciosa de Kitsune 1.0.0-0.8B en Kitsune Power: descarga el GGUF con
@@ -1287,7 +1256,7 @@ fn partial_suffix_len(text: &str, tag: &str) -> usize {
     let needle = tag.as_bytes();
     let max = needle.len().saturating_sub(1).min(haystack.len());
     for len in (1..=max).rev() {
-        if &haystack[haystack.len() - len..] == &needle[..len] {
+        if haystack[haystack.len() - len..] == needle[..len] {
             return len;
         }
     }
@@ -1312,10 +1281,6 @@ struct ThinkFilter {
     think_chars: usize,
     dropped_after_brake: usize,
     hard_abort: bool,
-    #[allow(dead_code)]
-    reasoning_chars: usize,
-    #[allow(dead_code)]
-    reasoning_cut: bool,
 }
 
 impl ThinkFilter {
@@ -1326,13 +1291,6 @@ impl ThinkFilter {
     fn emit_text(on_event: &mut dyn FnMut(StreamEvent), text: &str) {
         if !text.is_empty() {
             on_event(StreamEvent::TextDelta(text.to_string()));
-        }
-    }
-
-    #[allow(dead_code)]
-    fn emit_reasoning(on_event: &mut dyn FnMut(StreamEvent), text: &str) {
-        if !text.is_empty() {
-            on_event(StreamEvent::ReasoningDelta(text.to_string()));
         }
     }
 
@@ -1421,25 +1379,6 @@ impl ThinkFilter {
         }
     }
 
-    /// Procesa un delta de `reasoning_content` (pensamiento ya separado por proveedores).
-    #[allow(dead_code)]
-    fn push_reasoning(&mut self, chunk: &str, on_event: &mut dyn FnMut(StreamEvent)) {
-        if self.reasoning_cut || chunk.is_empty() {
-            return;
-        }
-        let available = THINK_BUDGET_CHARS.saturating_sub(self.reasoning_chars);
-        let emit_len = floor_char_boundary(chunk, available);
-        if emit_len > 0 {
-            Self::emit_reasoning(on_event, &chunk[..emit_len]);
-            self.reasoning_chars += emit_len;
-        }
-        if emit_len < chunk.len() {
-            Self::emit_reasoning(on_event, "…");
-            self.reasoning_cut = true;
-            mark_brake();
-        }
-    }
-
     /// Cierra el stream: completa etiquetas pendientes y cierra un ` thinking` abierto.
     fn finish(&mut self, on_event: &mut dyn FnMut(StreamEvent)) {
         if self.dropping {
@@ -1469,117 +1408,18 @@ impl ThinkFilter {
 const TOOL_OPEN: &str = concat!("<", "tool_call", ">");
 const TOOL_CLOSE: &str = concat!("</", "tool_call", ">");
 
-/// Repara JSON de tool_call con escapes defectuosos típicos de modelos pequeños
-/// (por ejemplo rutas de Windows con `\` sin duplicar dentro de un string JSON).
-fn reparar_json_tool(body: &str) -> Option<Value> {
-    let body = body.trim();
-    if let Ok(value) = serde_json::from_str::<Value>(body) {
-        return Some(value);
-    }
-    let mut out = String::with_capacity(body.len() + 16);
-    let mut chars = body.chars().peekable();
-    let mut in_string = false;
-    while let Some(ch) = chars.next() {
-        if !in_string {
-            if ch == '"' {
-                in_string = true;
-            }
-            out.push(ch);
-            continue;
-        }
-        match ch {
-            '"' => {
-                in_string = false;
-                out.push(ch);
-            }
-            '\\' => match chars.peek().copied() {
-                Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') => {
-                    out.push('\\');
-                    if let Some(next) = chars.next() {
-                        out.push(next);
-                    }
-                }
-                Some(_) => out.push_str("\\\\"),
-                None => out.push_str("\\\\"),
-            },
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    // Cierra cadenas/objetos/corchetes que el modelo dejó abiertos y descarta
-    // caracteres basura fuera de cadenas (backticks, markdown suelto, etc.) antes
-    // de emitir `</tool_call>` (p. ej. `{"name": ..., "arguments": {"command": "..."}`).
-    let mut limpio = String::with_capacity(out.len() + 8);
-    let mut abiertos: Vec<char> = Vec::new();
-    let mut en_cadena = false;
-    let mut escapado = false;
-    for ch in out.chars() {
-        if en_cadena {
-            limpio.push(ch);
-            if escapado {
-                escapado = false;
-            } else if ch == '\\' {
-                escapado = true;
-            } else if ch == '"' {
-                en_cadena = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => {
-                en_cadena = true;
-                limpio.push(ch);
-            }
-            '{' | '[' => {
-                abiertos.push(ch);
-                limpio.push(ch);
-            }
-            '}' => {
-                if abiertos.last() == Some(&'{') {
-                    abiertos.pop();
-                }
-                limpio.push(ch);
-            }
-            ']' => {
-                if abiertos.last() == Some(&'[') {
-                    abiertos.pop();
-                }
-                limpio.push(ch);
-            }
-            ':' | ',' | '-' | '+' | '.' => limpio.push(ch),
-            c if c.is_whitespace() || c.is_ascii_alphanumeric() => limpio.push(c),
-            _ => {}
-        }
-    }
-    if en_cadena {
-        if escapado {
-            limpio.pop();
-        }
-        limpio.push('"');
-    }
-    for abierto in abiertos.iter().rev() {
-        limpio.push(if *abierto == '{' { '}' } else { ']' });
-    }
-    serde_json::from_str::<Value>(&limpio).ok()
-}
-
 /// Red de seguridad: si el modelo emite llamadas como texto
-/// `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` y mistralrs no las
-/// convierte en `tool_calls` estructurados, se transforman en `StreamEvent::ToolCallDelta`.
+/// `<tool_call>{"name": "...", "arguments": {...}}</tool_call>`, se transforman en
+/// `StreamEvent::ToolCallDelta`. Solo se aceptan llamadas con JSON estrictamente válido:
+/// si el modelo lo rompe, el fallo debe ser visible (y corregirse en el entrenamiento).
 #[derive(Default)]
 struct ToolTagExtractor {
     pending: String,
     next_index: usize,
-    /// Llamadas detectadas en texto; se emiten al final solo si mistralrs no las
+    /// Llamadas detectadas en texto; se emiten al final solo si el motor no las
     /// entregó ya como `tool_calls` estructurados (evita duplicados).
     queued: Vec<(usize, String, String)>,
     structured_seen: bool,
-    /// En turnos sociales (saludos/agradecimientos) se descartan las tool calls para
-    /// que el modelo local no dispare herramientas por un simple «hola».
-    bloquear_herramientas: bool,
 }
 
 impl ToolTagExtractor {
@@ -1603,14 +1443,10 @@ impl ToolTagExtractor {
                 let after_open = TOOL_OPEN.len();
                 if let Some(rel_close) = self.pending[after_open..].find(TOOL_CLOSE) {
                     let end = after_open + rel_close + TOOL_CLOSE.len();
-                    if self.bloquear_herramientas {
-                        self.pending.drain(..end);
-                        continue;
-                    }
                     let body = self.pending[after_open..after_open + rel_close]
                         .trim()
                         .to_string();
-                    let parsed = reparar_json_tool(&body);
+                    let parsed = serde_json::from_str::<Value>(&body).ok();
                     let name = parsed
                         .as_ref()
                         .and_then(|value| value.get("name"))
@@ -1647,11 +1483,6 @@ impl ToolTagExtractor {
 
     /// Vacía el texto pendiente (antes de reenviar eventos que no son texto).
     fn flush_text(&mut self, on_event: &mut dyn FnMut(StreamEvent)) {
-        if self.bloquear_herramientas {
-            if let Some(pos) = self.pending.find(TOOL_OPEN) {
-                self.pending.truncate(pos);
-            }
-        }
         if !self.pending.is_empty() {
             Self::emit_text(on_event, &self.pending);
             self.pending.clear();
@@ -1685,16 +1516,6 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 StreamEvent::TextDelta(delta) => Some(delta.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn razonamientos(eventos: &[StreamEvent]) -> String {
-        eventos
-            .iter()
-            .filter_map(|event| match event {
-                StreamEvent::ReasoningDelta(delta) => Some(delta.as_str()),
                 _ => None,
             })
             .collect()
@@ -1767,21 +1588,6 @@ mod tests {
     }
 
     #[test]
-    fn freno_en_reasoning_content() {
-        let mut filter = ThinkFilter::default();
-        let mut eventos = Vec::new();
-        {
-            let mut emit = |ev: StreamEvent| eventos.push(ev);
-            filter.push_reasoning(&"z".repeat(THINK_BUDGET_CHARS + 100), &mut emit);
-            filter.push_reasoning("no debe pasar", &mut emit);
-        }
-        let salida = razonamientos(&eventos);
-        assert!(salida.ends_with("…"));
-        assert!(!salida.contains(&"z".repeat(THINK_BUDGET_CHARS + 1)));
-        assert_eq!(textos(&eventos), "");
-    }
-
-    #[test]
     fn extractor_convierte_tool_call_json_en_delta() {
         let mut extractor = ToolTagExtractor::default();
         let mut eventos = Vec::new();
@@ -1813,37 +1619,6 @@ mod tests {
     }
 
     #[test]
-    fn extractor_repara_tool_call_con_llaves_faltantes_y_rutas_windows() {
-        // Casos reales de Kitsune 1.1.0: JSON sin llaves de cierre y/o con basura
-        // (backtick) antes de `</tool_call>` y rutas de Windows sin escapar.
-        let casos = [
-            "<tool_call>{\"name\": \"exec_shell\", \"arguments\": {\"command\": \"powershell -NoBatchLine -Command \\\"if (Select-String -Path C:\\Users\\Obber\\.kitsune -Pattern \\\"kill\\\" -Quiet) { 'ok' } else { exit 1 }\\\"\"</tool_call>",
-            "<tool_call>{\"name\": \"exec_shell\", \"arguments\": {\"command\": \"powershell -NoBatchMode -Command \\\"if (Select-String -Path c:\\\\Users\\\\Obber\\\\Kitsune -Pattern 'hellos' -Quiet) { 'ok' } else { exit 1 }\"`</tool_call>",
-        ];
-        for crudo in casos {
-            let mut extractor = ToolTagExtractor::default();
-            let mut eventos = Vec::new();
-            let mut emit = |ev: StreamEvent| eventos.push(ev);
-            extractor.push_text(crudo, &mut emit);
-            extractor.finish(&mut emit);
-            assert!(!textos(&eventos).contains("tool_call"));
-            let delta = eventos.iter().find_map(|ev| match ev {
-                StreamEvent::ToolCallDelta {
-                    name,
-                    arguments_delta,
-                    ..
-                } => Some((name.clone(), arguments_delta.clone())),
-                _ => None,
-            });
-            let (name, args) = delta.expect("delta de herramienta reparado");
-            assert_eq!(name.as_deref(), Some("exec_shell"));
-            let parsed: Value = serde_json::from_str(&args).unwrap();
-            assert!(parsed["command"].as_str().unwrap().len() > 20);
-            assert!(!args.contains('`'));
-        }
-    }
-
-    #[test]
     fn extractor_no_pierde_texto_si_la_etiqueta_queda_abierta() {
         let mut extractor = ToolTagExtractor::default();
         let mut eventos = Vec::new();
@@ -1859,51 +1634,6 @@ mod tests {
     }
 
     #[test]
-    fn detecta_saludos_y_charla_corta() {
-        for texto in [
-            "hola",
-            "Hola, ¿qué tal?",
-            "Buenos días",
-            "gracias!",
-            "¡Hasta luego!",
-            "ok",
-            "Hey Kitsune",
-        ] {
-            assert!(es_social_simple(texto), "debería ser social: {texto}");
-        }
-        for texto in [
-            "Hola, responde solo OK",
-            "Ejecuta el comando echo hola",
-            "arregla el bug de main.rs",
-            "",
-        ] {
-            assert!(!es_social_simple(texto), "no debería ser social: {texto}");
-        }
-    }
-
-    #[test]
-    fn extractor_bloqueado_descarta_tool_call_en_saludo() {
-        let mut extractor = ToolTagExtractor::default();
-        extractor.bloquear_herramientas = true;
-        let mut eventos = Vec::new();
-        let mut emit = |ev: StreamEvent| eventos.push(ev);
-        extractor.push_text(
-            "Hola <tool_call>{\"name\": \"web_search\", \"arguments\": {\"query\": \"x\"}}</tool_call> amigo",
-            &mut emit,
-        );
-        extractor.finish(&mut emit);
-        assert!(
-            eventos
-                .iter()
-                .all(|ev| !matches!(ev, StreamEvent::ToolCallDelta { .. }))
-        );
-        let texto = textos(&eventos);
-        assert!(texto.contains("Hola"));
-        assert!(texto.contains("amigo"));
-        assert!(!texto.contains("tool_call"));
-    }
-
-    #[test]
     fn detectar_gpu_no_entra_en_panico() {
         let _ = detect_nvidia_gpu();
         let _ = detect_apple_metal();
@@ -1916,5 +1646,102 @@ mod tests {
         assert_eq!(floor_char_boundary(texto, 1), 1);
         assert_eq!(floor_char_boundary(texto, 2), 1);
         assert_eq!(floor_char_boundary(texto, 3), 3);
+    }
+    fn request_local_de_prueba(include_tools: bool) -> ChatRequest {
+        use crate::agent::models::{ModelSpec, ProviderKind, ResolvedModel};
+        let spec = ModelSpec {
+            id: "kitsune-1.0.0-0.8b".into(),
+            display: "Kitsune".into(),
+            provider_label: "Kitsune Power".into(),
+            kind: ProviderKind::LocalFree,
+            key_env: "",
+            base_url_env: "",
+            default_base_url: String::new(),
+            context_window: 8_192,
+            max_output: 2_048,
+            input_per_m: 0.0,
+            output_per_m: 0.0,
+            cache_read_mult: 0.0,
+            cache_write_mult: 0.0,
+            reasoning: true,
+            vision: false,
+            video: false,
+            tool_call: true,
+            reasoning_efforts: Vec::new(),
+        };
+        ChatRequest {
+            model: ResolvedModel {
+                spec,
+                api_key: String::new(),
+                base_url: String::new(),
+                mock: false,
+            },
+            system: "Eres Kitsune.".into(),
+            project: String::new(),
+            messages: vec![crate::agent::context::Message::user("busca en internet")],
+            include_tools,
+            max_tokens: 512,
+            disabled_tools: Vec::new(),
+            extra_tools: Vec::new(),
+            session_id: "ses_local_test".into(),
+            reasoning_effort: None,
+        }
+    }
+
+    #[test]
+    fn prompt_local_incluye_catalogo_con_web_search_y_formato_estricto() {
+        let req = request_local_de_prueba(true);
+        let prompt = construir_prompt(&req);
+        assert!(prompt.contains("# Herramientas disponibles"));
+        assert!(prompt.contains("- web_search:"));
+        assert!(prompt.contains("- web_fetch:"));
+        assert!(prompt.contains("\"query\""));
+        assert!(prompt.contains("<tool_call>{\"name\": \"<herramienta>\""));
+        // El prompt de sistema original sigue al inicio (prefijo cacheable).
+        assert!(prompt.starts_with("<|im_start|>system\nEres Kitsune."));
+    }
+
+    #[test]
+    fn prompt_local_respeta_disabled_tools() {
+        let mut req = request_local_de_prueba(true);
+        req.disabled_tools = vec!["web_search".into()];
+        let prompt = construir_prompt(&req);
+        assert!(!prompt.contains("- web_search:"));
+        assert!(prompt.contains("- web_fetch:"));
+        let mut todos = request_local_de_prueba(true);
+        let nombres: Vec<String> = crate::blood::registry::specs()
+            .iter()
+            .map(|s| s.name.to_string())
+            .collect();
+        todos.disabled_tools = nombres;
+        let prompt = construir_prompt(&todos);
+        assert!(
+            !prompt.contains("# Herramientas disponibles"),
+            "sin herramientas habilitadas no debe inyectarse el catálogo"
+        );
+    }
+
+    #[test]
+    fn prompt_local_sin_include_tools_no_inyecta_catalogo() {
+        let req = request_local_de_prueba(false);
+        let prompt = construir_prompt(&req);
+        assert!(!prompt.contains("# Herramientas disponibles"));
+        assert!(!prompt.contains("web_search"));
+    }
+
+    #[test]
+    fn prompt_local_incluye_herramientas_mcp_extra() {
+        let mut req = request_local_de_prueba(true);
+        req.extra_tools = vec![crate::agent::mcp::McpToolSpec {
+            name: "mcp__demo__sumar".into(),
+            description: "Suma dos números".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+                "required": ["a", "b"]
+            }),
+        }];
+        let prompt = construir_prompt(&req);
+        assert!(prompt.contains("- mcp__demo__sumar: Suma dos números"));
     }
 }

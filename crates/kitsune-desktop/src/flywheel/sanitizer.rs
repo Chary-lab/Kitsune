@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Sanitización de trayectorias del Data Flywheel: rutas absolutas → `/workspace/...`
 //! y secretos/credenciales → `<REDACTED>`.
 

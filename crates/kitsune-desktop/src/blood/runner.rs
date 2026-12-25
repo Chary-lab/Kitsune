@@ -88,6 +88,10 @@ struct ProcessOutput {
     cancelled: bool,
     timed_out: bool,
     spawn_error: Option<String>,
+    /// true si alguna transmisión se cortó en MAX_CAPTURE_BYTES (el crudo
+    /// completo ya no está disponible). Default false para no tocar sitios
+    /// de construcción existentes más allá de run_process.
+    truncated: bool,
 }
 
 impl ProcessOutput {
@@ -112,6 +116,12 @@ impl ProcessOutput {
         }
         if !self.stderr.trim().is_empty() {
             out.push_str(&self.stderr);
+        }
+        if self.truncated {
+            out.push_str(&format!(
+                "\n[aviso: salida truncada a {} KB; el crudo completo no está disponible]",
+                MAX_CAPTURE_BYTES / 1024
+            ));
         }
         if self.cancelled {
             out.push_str("\n[proceso cancelado por el usuario]");
@@ -396,6 +406,8 @@ impl Runner {
             "write_file" => self.run_write_file(args),
             "create_project" => self.run_create_project(args),
             "exec_shell" => self.run_shell(args, cancel, emitter.as_ref()).await,
+            "process_list" => self.run_process_list(args),
+            "process_kill" => self.run_process_kill(args),
             "blood_verify" => self.run_blood_verify(args, cancel, emitter.as_ref()).await,
             "blood_run" => self.run_blood_run(args, cancel, emitter.as_ref()).await,
             "web_search" => self.run_web_search(args, cancel).await,
@@ -1440,6 +1452,111 @@ impl Runner {
         })
     }
 
+    /// Lista los procesos en segundo plano registrados con estado
+    /// (vivo/muerto), PID, comando y rutas de log. Limpia los ya muertos.
+    fn run_process_list(&self, _args: &Value) -> Result<HandlerOutcome, String> {
+        let mut registry = background_registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut entries: Vec<(u32, BackgroundProcess)> = registry
+            .iter()
+            .map(|(pid, proc)| (*pid, proc.clone()))
+            .collect();
+        entries.sort_by_key(|(pid, _)| *pid);
+        let mut out = String::new();
+        let mut vivos = 0usize;
+        let mut muertos = 0usize;
+        if entries.is_empty() {
+            out.push_str("No hay procesos en segundo plano registrados.");
+        } else {
+            let ahora_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            out.push_str("Procesos en segundo plano:\n");
+            let mut muertos_pids: Vec<u32> = Vec::new();
+            for (pid, proc) in &entries {
+                let vivo = is_process_alive(*pid);
+                let estado = if vivo {
+                    "vivo"
+                } else {
+                    muertos_pids.push(*pid);
+                    "muerto"
+                };
+                if vivo {
+                    vivos += 1;
+                } else {
+                    muertos += 1;
+                }
+                let elapsed_s = ahora_ms.saturating_sub(proc.started_at_ms) / 1000;
+                out.push_str(&format!(
+                    "  PID {pid} | {estado} | iniciado hace ~{elapsed_s}s | comando: {}\n    Log stdout: {}\n    Log stderr: {}\n",
+                    proc.command,
+                    proc.log_stdout.display(),
+                    proc.log_stderr.display()
+                ));
+            }
+            // Eliminar del registro los que ya murieron (una sola sonda por PID).
+            for pid in muertos_pids {
+                registry.remove(&pid);
+            }
+        }
+        Ok(HandlerOutcome {
+            text: format!("{out}\nResumen: {vivos} vivo(s), {muertos} muerto(s)."),
+            is_error: false,
+            diff: None,
+            verify_passed: None,
+            duration_us: 0,
+            cancelled: false,
+        })
+    }
+
+    /// Mata el árbol de un proceso en segundo plano registrado con
+    /// `kill_pid` (taskkill /T /F en Windows) y lo elimina del registro.
+    fn run_process_kill(&self, args: &Value) -> Result<HandlerOutcome, String> {
+        let pid: u32 = arg_u64(args, "pid")
+            .and_then(|p| u32::try_from(p).ok())
+            .ok_or_else(|| "process_kill: falta o inválido 'pid'".to_string())?;
+        {
+            let registry = background_registry()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !registry.contains_key(&pid) {
+                return Err(format!(
+                    "No se encontró un proceso en segundo plano con PID {pid} (usa process_list)."
+                ));
+            }
+        }
+        kill_pid(Some(pid));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let aun_vivo = is_process_alive(pid);
+        background_registry()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&pid);
+        if aun_vivo {
+            Ok(HandlerOutcome {
+                text: format!(
+                    "Se ordenó terminar el árbol del PID {pid}; comprueba con process_list."
+                ),
+                is_error: false,
+                diff: None,
+                verify_passed: None,
+                duration_us: 0,
+                cancelled: false,
+            })
+        } else {
+            Ok(HandlerOutcome {
+                text: format!("Proceso PID {pid} y su árbol terminados correctamente."),
+                is_error: false,
+                diff: None,
+                verify_passed: None,
+                duration_us: 0,
+                cancelled: false,
+            })
+        }
+    }
+
     /// Lanza el comando en segundo plano con stdout/stderr redirigidos a
     /// archivos de log bajo `<state_dir>/logs/`. Espera un instante corto: si
     /// el proceso muere al arrancar devuelve el error y los logs (para que el
@@ -1500,10 +1617,25 @@ impl Runner {
             format!("exec_shell: no se pudo iniciar el proceso en segundo plano: {e}")
         })?;
         let pid = child.id();
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        // Sondeo hasta 800 ms: detecta pronto un fallo de arranque (sin esperar
+        // siempre el máximo) y tolera arranques lentos de PowerShell bajo carga.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(800);
+        let mut exit_status = None;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exit_status = Some(status);
+                    break;
+                }
+                Ok(None) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                _ => break,
+            }
+        }
         let duration_us = start.elapsed().as_micros() as u64;
-        match child.try_wait() {
-            Ok(Some(status)) => {
+        match exit_status {
+            Some(status) => {
                 let code = status
                     .code()
                     .map(|c| c.to_string())
@@ -1538,18 +1670,33 @@ impl Runner {
                     cancelled: false,
                 })
             }
-            _ => Ok(HandlerOutcome {
-                text: format!(
-                    "Proceso iniciado en segundo plano (PID {pid}).\nComando: {preview}\nLog stdout: {}\nLog stderr: {}\nEspera un momento y comprueba que responde de verdad (p. ej. `Invoke-WebRequest http://localhost:<puerto> -UseBasicParsing`); si falla, lee los logs con read_file, corrige el código y vuelve a intentarlo. No afirmes que funciona sin verificarlo.",
-                    log_path.display(),
-                    err_path.display()
-                ),
-                is_error: false,
-                diff: None,
-                verify_passed: None,
-                duration_us,
-                cancelled: false,
-            }),
+            _ => {
+                // Registrar para poder listarlo/matarlo con process_list/process_kill.
+                background_registry()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(
+                        pid,
+                        BackgroundProcess {
+                            command: preview.to_string(),
+                            log_stdout: log_path.clone(),
+                            log_stderr: err_path.clone(),
+                            started_at_ms: stamp as u64,
+                        },
+                    );
+                Ok(HandlerOutcome {
+                    text: format!(
+                        "Proceso iniciado en segundo plano (PID {pid}).\nComando: {preview}\nLog stdout: {}\nLog stderr: {}\nEspera un momento y comprueba que responde de verdad (p. ej. `Invoke-WebRequest http://localhost:<puerto> -UseBasicParsing`); si falla, lee los logs con read_file, corrige el código y vuelve a intentarlo. No afirmes que funciona sin verificarlo.",
+                        log_path.display(),
+                        err_path.display()
+                    ),
+                    is_error: false,
+                    diff: None,
+                    verify_passed: None,
+                    duration_us,
+                    cancelled: false,
+                })
+            }
         }
     }
 
@@ -2180,7 +2327,7 @@ fn encode_utf16le_base64(text: &str) -> String {
 /// Codificador base64 mínimo (sin dependencias externas).
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = u32::from(chunk.first().copied().unwrap_or(0));
         let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
@@ -2904,6 +3051,55 @@ fn kill_pid(pid: Option<u32>) {
     let _ = cmd.status();
 }
 
+/// Registro de procesos en segundo plano lanzados con `background: true`.
+/// Permite listarlos y matarlos desde las herramientas `process_list` /
+/// `process_kill`. Solo se guardan metadatos (no el `Child`, que no es
+/// `Sync`), por lo que el estado vivo/muerto se consulta con una sonda ligera.
+#[derive(Clone, Debug)]
+struct BackgroundProcess {
+    /// Comando recortado para la píldora/logs (máx. ~200 caracteres).
+    command: String,
+    log_stdout: PathBuf,
+    log_stderr: PathBuf,
+    started_at_ms: u64,
+}
+
+static BACKGROUND_PROCESSES: OnceLock<Mutex<HashMap<u32, BackgroundProcess>>> = OnceLock::new();
+
+fn background_registry() -> &'static Mutex<HashMap<u32, BackgroundProcess>> {
+    BACKGROUND_PROCESSES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Consulta si un pid sigue vivo sin enviarle señal.
+/// Windows: `tasklist /FI "PID eq <pid>" /FO CSV /NH` (salida vacía = muerto).
+/// Unix: `kill -0 <pid>` (exit 0 = vivo).
+fn is_process_alive(pid: u32) -> bool {
+    if cfg!(target_os = "windows") {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        match output {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out.stdout);
+                // Una línea CSV por proceso: "Image Name","PID",...
+                text.lines()
+                    .any(|line| line.contains(&format!("\"{pid}\",")))
+            }
+            _ => false,
+        }
+    } else {
+        match std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+        {
+            Ok(status) => status.success(),
+            _ => false,
+        }
+    }
+}
+
 /// Allowlist estricta de variables de entorno para procesos hijos.
 /// Comparación insensible a mayúsculas/minúsculas (Windows); se conserva el
 /// nombre y el valor originales. No incluye tokens, claves ni variables
@@ -3020,21 +3216,25 @@ async fn read_stream<R: AsyncRead + Unpin + Send + 'static>(
     reader: Option<R>,
     stream: OutputStream,
     emitter: Option<OutputEmitter>,
-) -> String {
+) -> (String, bool) {
     let Some(mut reader) = reader else {
-        return String::new();
+        return (String::new(), false);
     };
     let mut collected: Vec<u8> = Vec::new();
     let mut pending: Vec<u8> = Vec::new();
     let mut emitted = 0usize;
+    let mut truncated = false;
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) => break,
             Ok(n) => {
-                if collected.len() < MAX_CAPTURE_BYTES {
-                    let take = (MAX_CAPTURE_BYTES - collected.len()).min(n);
-                    collected.extend_from_slice(&chunk[..take]);
+                let remaining = MAX_CAPTURE_BYTES.saturating_sub(collected.len());
+                let take = remaining.min(n);
+                collected.extend_from_slice(&chunk[..take]);
+                // Si sobraron bytes de este chunk, la captura se truncó.
+                if n > take {
+                    truncated = true;
                 }
                 pending.extend_from_slice(&chunk[..n]);
                 while let Some(pos) = pending.iter().position(|byte| *byte == b'\n') {
@@ -3068,7 +3268,7 @@ async fn read_stream<R: AsyncRead + Unpin + Send + 'static>(
         let line = String::from_utf8_lossy(&pending).into_owned();
         em.emit(stream, line);
     }
-    String::from_utf8_lossy(&collected).into_owned()
+    (String::from_utf8_lossy(&collected).into_owned(), truncated)
 }
 
 async fn run_process(
@@ -3104,6 +3304,7 @@ async fn run_process(
                 cancelled: false,
                 timed_out: false,
                 spawn_error: Some(format!("no se pudo iniciar '{}': {err}", program.display())),
+                truncated: false,
             };
         }
     };
@@ -3167,20 +3368,22 @@ async fn run_process(
     if killed {
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     }
-    let stdout = match tokio::time::timeout(Duration::from_secs(3), &mut out_task).await {
-        Ok(Ok(text)) => text,
-        _ => {
-            out_task.abort();
-            String::new()
-        }
-    };
-    let stderr = match tokio::time::timeout(Duration::from_secs(3), &mut err_task).await {
-        Ok(Ok(text)) => text,
-        _ => {
-            err_task.abort();
-            String::new()
-        }
-    };
+    let (stdout, stdout_truncated) =
+        match tokio::time::timeout(Duration::from_secs(3), &mut out_task).await {
+            Ok(Ok((text, truncated))) => (text, truncated),
+            _ => {
+                out_task.abort();
+                (String::new(), false)
+            }
+        };
+    let (stderr, stderr_truncated) =
+        match tokio::time::timeout(Duration::from_secs(3), &mut err_task).await {
+            Ok(Ok((text, truncated))) => (text, truncated),
+            _ => {
+                err_task.abort();
+                (String::new(), false)
+            }
+        };
     ProcessOutput {
         stdout,
         stderr,
@@ -3189,6 +3392,7 @@ async fn run_process(
         cancelled,
         timed_out,
         spawn_error: None,
+        truncated: stdout_truncated || stderr_truncated,
     }
 }
 
@@ -3320,9 +3524,9 @@ fn resolve_tool(tools_dir: &Option<PathBuf>, name: &str) -> Option<PathBuf> {
 }
 
 fn find_in_path(file: &str) -> Option<PathBuf> {
+    type PathCache = HashMap<(String, OsString), Option<PathBuf>>;
     let path = std::env::var_os("PATH")?;
-    static PATH_RESOLVED: OnceLock<Mutex<HashMap<(String, OsString), Option<PathBuf>>>> =
-        OnceLock::new();
+    static PATH_RESOLVED: OnceLock<Mutex<PathCache>> = OnceLock::new();
     let cache = PATH_RESOLVED.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (file.to_string(), path.clone());
     if let Some(hit) = cache
@@ -3975,8 +4179,12 @@ mod tests {
         writer.write_all(&bytes[..split]).await.unwrap();
         writer.write_all(&bytes[split..]).await.unwrap();
         drop(writer);
-        let collected = task.await.unwrap();
+        let (collected, _truncado) = task.await.unwrap();
         assert_eq!(collected, "holé\r\n");
+        assert!(
+            !_truncado,
+            "la entrada pequeña no debe marcarse como truncada"
+        );
         let mut emitted = String::new();
         while let Ok(event) = rx.try_recv() {
             if let AgentEvent::ToolOutput { delta, .. } = event {
@@ -4670,6 +4878,149 @@ mod tests {
             or_or.compressed.text.contains("operador ||"),
             "{}",
             or_or.compressed.text
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Extrae el número que sigue a "PID " en un mensaje de salida.
+    fn extraer_pid_de_texto(texto: &str) -> Option<u32> {
+        let marca = "PID ";
+        let start = texto.find(marca)?;
+        let resto = &texto[start + marca.len()..];
+        let end = resto
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(resto.len());
+        resto[..end].parse::<u32>().ok()
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn exec_shell_salida_grande_avisa_truncado() {
+        let (runner, dir) = runner_for("shell-trunc");
+        let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
+        let exec = runner
+            .execute(
+                "sess",
+                "c_trunc",
+                "exec_shell",
+                &json!({
+                    "command": "1..15000 | ForEach-Object { 'línea-de-relleno-para-consumir-capacidad-numero-$_ con-texto-extra-para-llenar-rápido' }",
+                    "timeout_ms": 60000
+                }),
+                &cancel,
+                None,
+            )
+            .await;
+        assert!(
+            !exec.is_error,
+            "el comando debe ejecutarse: {}",
+            exec.compressed.text
+        );
+        assert!(
+            exec.compressed
+                .text
+                .contains("[aviso: salida truncada a 512 KB"),
+            "debe advertir del truncado silencioso: {}",
+            exec.compressed.text
+        );
+        assert!(
+            exec.compressed
+                .text
+                .contains("el crudo completo no está disponible"),
+            "{}",
+            exec.compressed.text
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn proceso_en_segundo_plano_listar_y_matar() {
+        let (runner, dir) = runner_for("shell-bg-listkill");
+        let cancel: CancelFlag = Arc::new(AtomicBool::new(false));
+        let exec = runner
+            .execute(
+                "sess",
+                "c_bg_list",
+                "exec_shell",
+                &json!({
+                    "command": "Start-Sleep -Seconds 30",
+                    "background": true
+                }),
+                &cancel,
+                None,
+            )
+            .await;
+        assert!(!exec.is_error, "debe iniciar: {}", exec.compressed.text);
+        let pid = extraer_pid_de_texto(&exec.compressed.text)
+            .expect("el mensaje de inicio debe contener el PID");
+
+        // process_list: debe listarlo como vivo con comando y logs.
+        let list = runner
+            .execute("sess", "c_list", "process_list", &json!({}), &cancel, None)
+            .await;
+        assert!(!list.is_error, "{}", list.compressed.text);
+        assert!(
+            list.compressed.text.contains(&format!("PID {pid}")),
+            "{}",
+            list.compressed.text
+        );
+        assert!(
+            list.compressed.text.contains("vivo"),
+            "{}",
+            list.compressed.text
+        );
+        assert!(
+            list.compressed.text.contains("Log stdout"),
+            "{}",
+            list.compressed.text
+        );
+
+        // process_kill: mata el árbol y devuelve resultado claro.
+        let kill = runner
+            .execute(
+                "sess",
+                "c_kill",
+                "process_kill",
+                &json!({"pid": pid}),
+                &cancel,
+                None,
+            )
+            .await;
+        assert!(!kill.is_error, "{}", kill.compressed.text);
+        assert!(
+            kill.compressed.text.contains("terminados correctamente"),
+            "{}",
+            kill.compressed.text
+        );
+
+        // Tras matar, process_list ya no debe listarlo.
+        let list2 = runner
+            .execute("sess", "c_list2", "process_list", &json!({}), &cancel, None)
+            .await;
+        assert!(!list2.is_error, "{}", list2.compressed.text);
+        assert!(
+            !list2.compressed.text.contains(&format!("PID {pid}")),
+            "{}",
+            list2.compressed.text
+        );
+
+        // process_kill a PID inexistente: error claro, sin panic.
+        let kill2 = runner
+            .execute(
+                "sess",
+                "c_kill2",
+                "process_kill",
+                &json!({"pid": 999999u32}),
+                &cancel,
+                None,
+            )
+            .await;
+        assert!(kill2.is_error, "{}", kill2.compressed.text);
+        assert!(
+            kill2.compressed.text.contains("No se encontró"),
+            "{}",
+            kill2.compressed.text
         );
         let _ = std::fs::remove_dir_all(dir);
     }

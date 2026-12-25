@@ -691,9 +691,11 @@ mod tests {
     fn roundtrip_deshabilitados_mcp_y_plugins() {
         let dir = temp_dir("disabled");
         let path = preferences_path(&dir);
-        let mut prefs = Preferences::default();
-        prefs.disabled_mcp_servers = vec!["docs".into(), "git".into()];
-        prefs.disabled_plugins = vec!["revision-equipo".into()];
+        let prefs = Preferences {
+            disabled_mcp_servers: vec!["docs".into(), "git".into()],
+            disabled_plugins: vec!["revision-equipo".into()],
+            ..Preferences::default()
+        };
         save_preferences(&path, &prefs).unwrap();
         let loaded = load_preferences(&path).expect("preferencias cargadas");
         assert_eq!(
@@ -1134,10 +1136,12 @@ mod tests {
     #[test]
     fn apply_aplica_clamps_de_limites() {
         let mut state = synthetic_state();
-        let mut prefs = Preferences::default();
-        prefs.max_steps = 1;
-        prefs.max_turn_cost = 0.0;
-        prefs.compact_pct = 5.0;
+        let mut prefs = Preferences {
+            max_steps: 1,
+            max_turn_cost: 0.0,
+            compact_pct: 5.0,
+            ..Preferences::default()
+        };
         apply(&mut state, &prefs, true);
         assert_eq!(state.max_steps, 2);
         assert_eq!(state.max_turn_cost, 0.0);

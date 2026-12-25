@@ -47,6 +47,8 @@ Entrega el plan como respuesta: objetivo, archivos/símbolos afectados, pasos nu
 /// bloquea en ese modo (edición de código, shell y verificación/ejecución).
 /// `memory` y `propose_learning` sí se conservan: en PLAN la memoria permite
 /// `list`/`search` y `propose_learning` solo crea borradores aprobables.
+/// Máximo de caracteres del reporte de un subagente que se reenvía al padre.
+const SUBAGENT_REPORT_MAX_CHARS: usize = 4_000;
 const PLAN_DISABLED_TOOLS: &[&str] = &[
     "edit_file",
     "write_file",
@@ -716,9 +718,12 @@ struct SessionRuntime {
     disabled_mcp_servers: Vec<String>,
     /// Plugins MCP deshabilitados desde Ajustes → MCP.
     disabled_plugins: Vec<String>,
-    /// `true` cuando ya se lanzó o completó un refresco MCP (arranque,
+    /// `true` cuando el refresco MCP ha completado con éxito (arranque,
     /// `SetMcpConfig`/`SetWorkspace` o refresco perezoso del primer turno).
-    mcp_ready: bool,
+    /// Los resultados de refrescos con generación obsoleta se descartan, por lo
+    /// que el flag solo se marca cuando la tarea del refresco termina y su
+    /// generación sigue siendo la vigente: nunca antes de lanzarla.
+    mcp_ready: Arc<AtomicBool>,
     /// Generación del último refresco MCP lanzado; permite descartar resultados
     /// obsoletos si se encadenan varios refrescos.
     mcp_generation: Arc<AtomicU64>,
@@ -794,7 +799,7 @@ impl SessionRuntime {
             mcp: Arc::new(tokio::sync::Mutex::new(crate::agent::mcp::McpManager::new())),
             disabled_mcp_servers: Vec::new(),
             disabled_plugins: Vec::new(),
-            mcp_ready: false,
+            mcp_ready: Arc::new(AtomicBool::new(false)),
             mcp_generation: Arc::new(AtomicU64::new(0)),
             max_steps_override: None,
             max_turn_cost_override: None,
@@ -900,25 +905,6 @@ impl SessionRuntime {
         )
     }
 
-    /// Modelo activo para usos internos. Preferir `active_model()` cuando la
-    /// ausencia de catálogo deba tratarse explícitamente; este método nunca
-    /// debe usarse para iniciar una llamada al proveedor sin comprobar antes
-    /// que existe un modelo activo.
-    #[allow(dead_code)]
-    fn model(&self) -> ModelSpec {
-        self.models
-            .get(self.selected_model)
-            .cloned()
-            .or_else(|| {
-                if self.catalog_explicit {
-                    None
-                } else {
-                    self.models.first().cloned()
-                }
-            })
-            .unwrap_or_else(crate::agent::models::fallback_model)
-    }
-
     fn is_mock(&self) -> bool {
         self.active_model().is_some_and(|m| m.is_mock())
     }
@@ -942,6 +928,13 @@ impl SessionRuntime {
         self.prune_saved_tokens = 0;
         self.repo_map_loaded = false;
         self.last_usage = UsageTelemetry::default();
+        // Abortar cualquier `blood_map` en vuelo: no debe escribir el mapa de
+        // un workspace anterior en el contexto de la sesión nueva/restaurada.
+        // `NewSession` y `RestoreSession` pasan por `reset_session`, por lo que
+        // ambas quedan protegidas sin duplicar la lógica.
+        if let Some(task) = self.repo_map_task.take() {
+            task.abort();
+        }
         let _ = reason;
     }
 
@@ -1023,10 +1016,14 @@ impl SessionRuntime {
     /// segundo plano para aplicarlo en cuanto termine.
     async fn ensure_repo_map(&mut self) {
         self.poll_repo_map_task().await;
-        if self.repo_map_loaded {
+        // `ContextManager::load_rules()` reconstruye `project_context` sin el
+        // mapa (`repo_map_block`/`repo_map_tokens` a cero). Si el mapa se vació,
+        // el flag `repo_map_loaded` por sí solo no es fiable: hay que volver a
+        // aplicarlo desde la caché o relanzar `blood_map`.
+        if self.repo_map_loaded && self.context.repo_map_tokens > 0 {
             return;
         }
-        self.repo_map_loaded = true;
+        self.repo_map_loaded = false;
         let cached = {
             let cache = self.repo_map_cache.lock().await;
             cache
@@ -1036,6 +1033,7 @@ impl SessionRuntime {
         };
         if let Some(text) = cached {
             self.context.set_repo_map(&text);
+            self.repo_map_loaded = true;
             return;
         }
         let task_running = self
@@ -1189,7 +1187,9 @@ pub fn spawn_engine(
 /// (respetando deshabilitados) y emite `McpStatus` al terminar. Nunca bloquea
 /// al llamante: si hay un refresco más nuevo, el resultado obsoleto se descarta.
 fn spawn_mcp_refresh(rt: &mut SessionRuntime, evt_tx: &Sender<AgentEvent>) {
-    rt.mcp_ready = true;
+    // `mcp_ready` solo se marca true cuando el refresco termina con éxito y su
+    // generación sigue vigente (nunca antes de lanzar la tarea), para que el
+    // refresco perezoso del primer turno no dé MCP por listo prematuramente.
     let generation = rt
         .mcp_generation
         .fetch_add(1, Ordering::SeqCst)
@@ -1201,6 +1201,7 @@ fn spawn_mcp_refresh(rt: &mut SessionRuntime, evt_tx: &Sender<AgentEvent>) {
     let disabled_plugins = rt.disabled_plugins.clone();
     let workspace_trusted = rt.workspace_trusted;
     let evt_tx = evt_tx.clone();
+    let mcp_ready = rt.mcp_ready.clone();
     tokio::spawn(async move {
         let mut manager = mcp.lock().await;
         if generation_counter.load(Ordering::SeqCst) != generation {
@@ -1222,6 +1223,8 @@ fn spawn_mcp_refresh(rt: &mut SessionRuntime, evt_tx: &Sender<AgentEvent>) {
             let _ = evt_tx
                 .send(AgentEvent::McpStatus { servers: statuses })
                 .await;
+            // Marcar listo solo al completar con éxito y sin ser desplazado.
+            mcp_ready.store(true, Ordering::SeqCst);
         }
     });
 }
@@ -1599,6 +1602,10 @@ async fn run_engine(
                         effective_disabled_tools(rt.agent_mode, &rt.disabled_tools);
                     let tools_tokens =
                         registry::tools_token_estimate_for(anthropic, &disabled_tools);
+                    // `compact_context` ya acumula el coste del resumen en
+                    // `session_cost_usd`; pasar `turn_cost` también lo contabiliza
+                    // en el presupuesto del turno (si hubiera uno activo).
+                    let mut turn_cost = 0.0f64;
                     if rt.context.messages.len() <= 2 {
                         let _ = evt_tx
                             .send(AgentEvent::Notice {
@@ -1613,7 +1620,7 @@ async fn run_engine(
                         &TurnControl::new(),
                         &evt_tx,
                         tools_tokens,
-                        None,
+                        Some(&mut turn_cost),
                     )
                     .await
                     {
@@ -2046,7 +2053,7 @@ async fn run_turn(
     send(evt_tx, AgentEvent::TurnStarted).await;
     // Motor usado sin UI (p. ej. pruebas): refresco perezoso de MCP en segundo
     // plano; el turno no espera a que termine.
-    if !rt.mcp_ready {
+    if !rt.mcp_ready.load(Ordering::Relaxed) {
         spawn_mcp_refresh(rt, evt_tx);
     }
     rt.guard.reset_turn();
@@ -2131,7 +2138,6 @@ async fn run_turn(
     let mut fw_invalid_json_calls: u32 = 0;
     let mut fw_invalid_json_pending = false;
     let mut fw_verify_ok: u32 = 0;
-    let mut fw_verify_failed: u32 = 0;
     let mut fw_seq: u64 = 0;
     let mut fw_last_edit_seq: u64 = 0;
     let mut fw_last_verify_seq: u64 = 0;
@@ -2937,8 +2943,6 @@ async fn run_turn(
                 fw_last_verify_ok = passed;
                 if passed {
                     fw_verify_ok += 1;
-                } else {
-                    fw_verify_failed += 1;
                 }
                 rt.evidence.on_verify(passed, None);
             }
@@ -3090,7 +3094,6 @@ async fn run_turn(
             iterations,
             tool_calls: fw_calls,
             distinct_tools: fw_tools.len() as u32,
-            tool_errors: fw_tool_errors,
             recovered_from_error: fw_recovered_from_error,
             invalid_json_calls: fw_invalid_json_calls,
             invalid_json_uncorrected: fw_invalid_json_pending,
@@ -3099,7 +3102,6 @@ async fn run_turn(
             stop_reason,
             verified,
             verify_ok: fw_verify_ok,
-            verify_failed: fw_verify_failed,
             final_verify_exit_zero,
             guard_nudges: fw_guard_nudges,
         };
@@ -3134,6 +3136,7 @@ async fn run_turn(
     .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_one_tool(
     runner: &Runner,
     session_id: &str,
@@ -3848,7 +3851,20 @@ async fn explore_with_llm(
         }
     }
     if final_text.trim().is_empty() {
-        final_text = "(el sub-agente no produjo resumen)".to_string();
+        // Si el modelo del subagente falla o no devuelve resumen (p. ej. motor
+        // local sin respuesta), completar con exploración Blood determinista para
+        // no devolver un resultado vacío al agente principal.
+        let (fallback, _) =
+            explore_deterministic(&runner, &session_id, &cancel, &sub_id, &task, !fast.mock).await;
+        final_text = if fallback.trim().is_empty() {
+            "(el sub-agente no produjo resumen)".to_string()
+        } else {
+            fallback
+        };
+    } else if final_text.chars().count() > SUBAGENT_REPORT_MAX_CHARS {
+        // Eficiencia de contexto: el reporte del subagente se reenvía al agente
+        // principal; recortarlo evita inflar el prompt con salidas largas.
+        final_text = truncate_preview(final_text.trim(), SUBAGENT_REPORT_MAX_CHARS);
     }
     (final_text, cost)
 }
@@ -4318,7 +4334,7 @@ fn is_real_user_message(msg: &Message) -> bool {
 /// verificaciones y último estado) sin incluir `reasoning`.
 fn summary_hints(messages: &[Message]) -> String {
     let mut out = String::new();
-    if let Some(first_user) = messages.iter().find(|m| is_real_user_message(*m)) {
+    if let Some(first_user) = messages.iter().find(|m| is_real_user_message(m)) {
         let line = collapse_summary_text(&first_user.content, 400);
         if !line.is_empty() {
             out.push_str("- Objetivo inicial: ");
@@ -4329,7 +4345,7 @@ fn summary_hints(messages: &[Message]) -> String {
     let mut recent_user: Vec<String> = messages
         .iter()
         .rev()
-        .filter(|m| is_real_user_message(*m))
+        .filter(|m| is_real_user_message(m))
         .map(|m| collapse_summary_text(&m.content, 220))
         .filter(|line| !line.is_empty())
         .take(3)
@@ -5216,6 +5232,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[tokio::test]
+    async fn reset_session_aborta_y_limpia_tarea_repo_map_en_vuelo() {
+        let dir =
+            std::env::temp_dir().join(format!("kitsune-engine-reset-abort-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let config = EngineConfig {
+            workspace: dir.clone(),
+            state_dir: dir.join("state"),
+            models: crate::agent::models::build_catalog(),
+            selected_model: 0,
+            mode: AutonomyMode::AutoApprove,
+        };
+        let mut rt = SessionRuntime::new(config, LlmClient::new().expect("cliente"));
+        // Tarea en vuelo que nunca termina por sí sola (tipo del campo).
+        let handle = tokio::spawn(async move {
+            futures::future::pending::<()>().await;
+            None::<String>
+        });
+        rt.repo_map_task = Some(handle);
+        assert!(rt.repo_map_task.is_some());
+        rt.reset_session("nueva sesión");
+        assert!(
+            rt.repo_map_task.is_none(),
+            "reset_session debe abortar y limpiar la tarea de blood_map"
+        );
+        // `NewSession` y `RestoreSession` pasan por `reset_session`, por lo que
+        // ambas quedan protegidas sin lógica duplicada.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ensure_repo_map_reaplica_mapa_despues_de_que_load_rules_lo_limpia() {
+        let dir = std::env::temp_dir().join(format!(
+            "kitsune-engine-ensure-repo-map-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let config = EngineConfig {
+            workspace: dir.clone(),
+            state_dir: dir.join("state"),
+            models: crate::agent::models::build_catalog(),
+            selected_model: 0,
+            mode: AutonomyMode::AutoApprove,
+        };
+        let mut rt = SessionRuntime::new(config, LlmClient::new().expect("cliente"));
+        // Caché válida para este workspace y mapa ya aplicado al contexto.
+        rt.repo_map_cache
+            .lock()
+            .await
+            .replace((rt.workspace.clone(), "mapa cacheado del repositorio".into()));
+        rt.context.set_repo_map("mapa cacheado del repositorio");
+        rt.repo_map_loaded = true; // simula un mapa ya cargado antes de load_rules()
+        assert!(rt.repo_map_loaded);
+        assert!(rt.context.repo_map_tokens > 0);
+        // `load_rules()` reconstruye project_context sin el mapa (tokens a cero)
+        // pero no toca `repo_map_loaded`.
+        rt.context.load_rules();
+        assert_eq!(
+            rt.context.repo_map_tokens, 0,
+            "load_rules reseta el mapa del repositorio"
+        );
+        assert!(
+            rt.repo_map_loaded,
+            "el flag no se autocorrige solo tras load_rules"
+        );
+        // `ensure_repo_map` debe re-aplicar el mapa desde la caché a pesar del
+        // flag, y volver a marcarlo cargado.
+        rt.ensure_repo_map().await;
+        assert!(
+            rt.context.repo_map_tokens > 0,
+            "el mapa debe reaplicarse desde la caché"
+        );
+        assert!(rt.repo_map_loaded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mcp_ready_no_se_marca_al_lanzar_solo_al_completar_refresco() {
+        let dir =
+            std::env::temp_dir().join(format!("kitsune-engine-mcp-ready-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let config = EngineConfig {
+            workspace: dir.clone(),
+            state_dir: dir.join("state"),
+            models: catalog_with_mock(),
+            selected_model: 0,
+            mode: AutonomyMode::AutoApprove,
+        };
+        let mut rt = SessionRuntime::new(config, LlmClient::new().expect("cliente"));
+        assert!(!rt.mcp_ready.load(Ordering::Relaxed));
+        let (evt_tx, _evt_rx) = async_channel::bounded(4);
+        spawn_mcp_refresh(&mut rt, &evt_tx);
+        // Justo después de lanzar el refresco asíncrono, el flag aún no debe
+        // estar true (se marca al completar, no antes).
+        assert!(
+            !rt.mcp_ready.load(Ordering::Relaxed),
+            "no marcar MCP listo antes de que el refresco termine"
+        );
+        // Esperar a que la tarea del refresco ponga el flag.
+        let mut listo = false;
+        for _ in 0..2000 {
+            if rt.mcp_ready.load(Ordering::Relaxed) {
+                listo = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            listo,
+            "mcp_ready debe marcarse tras completar el refresco con éxito"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn credenciales_por_proveedor_y_rol_subagente() {
         let dir = std::env::temp_dir().join(format!("kitsune-engine-creds-{}", std::process::id()));
@@ -5710,7 +5840,7 @@ mod tests {
             0.0,
             &TokenUsage::default(),
             0.0,
-            rt.model().context_window,
+            rt.active_model().map(|m| m.context_window).unwrap_or(0),
         );
         assert_eq!(
             telem.context_window, 0,
@@ -6614,7 +6744,7 @@ mod tests {
         };
         let mut rt = SessionRuntime::new(config, LlmClient::new().expect("cliente"));
         rt.agent_mode = AgentMode::Build;
-        rt.mcp_ready = true;
+        rt.mcp_ready.store(true, Ordering::Relaxed);
         assert_eq!(workspace_verify_kind(&dir), VerifyKind::Static);
 
         let (evt_tx, evt_rx) = async_channel::bounded(4096);

@@ -333,19 +333,15 @@ impl AppView {
                         this.state.model_query = value;
                         cx.notify();
                     }
-                    InputEvent::PressEnter { shift: false, .. } => {
-                        if this.state.model_menu_open {
-                            let first_id = this
-                                .state
-                                .model_groups_filtered(&this.state.model_query)
-                                .into_iter()
-                                .next()
-                                .and_then(|(_, models)| {
-                                    models.first().map(|model| model.id.clone())
-                                });
-                            if let Some(id) = first_id {
-                                this.choose_model(&id, window, cx);
-                            }
+                    InputEvent::PressEnter { shift: false, .. } if this.state.model_menu_open => {
+                        let first_id = this
+                            .state
+                            .model_groups_filtered(&this.state.model_query)
+                            .into_iter()
+                            .next()
+                            .and_then(|(_, models)| models.first().map(|model| model.id.clone()));
+                        if let Some(id) = first_id {
+                            this.choose_model(&id, window, cx);
                         }
                     }
                     _ => {}
@@ -616,17 +612,6 @@ impl AppView {
             self.maybe_auto_probe_onboarding(cx);
             cx.notify();
         }
-    }
-
-    /// Salta a un paso concreto del asistente (0..=3).
-    #[allow(dead_code)]
-    pub fn onboarding_step_to(&mut self, step: u8, cx: &mut Context<Self>) {
-        let step = step.min(Self::ONBOARDING_LAST_STEP);
-        if self.state.onboarding_step != step {
-            self.state.onboarding_step = step;
-            cx.notify();
-        }
-        self.maybe_auto_probe_onboarding(cx);
     }
 
     /// Cierra y persiste la guía como completada. Si aún no hay modelo activo,
@@ -2202,13 +2187,6 @@ impl AppView {
             self.sync_list(false);
             cx.notify();
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn clear_pending_attachments(&mut self, cx: &mut Context<Self>) {
-        self.state.pending_attachments.clear();
-        self.sync_list(false);
-        cx.notify();
     }
 
     /// Alterna si Ajustes → Modelos lista también los modelos ocultos
@@ -4322,6 +4300,7 @@ impl AppView {
             ));
 
         div()
+            .relative()
             .flex()
             .flex_row()
             .items_center()
@@ -4331,11 +4310,12 @@ impl AppView {
             .flex_none()
             .pl(px(6.))
             .pr(px(4.))
-            .bg(rgba(0x0E1016A6))
+            .bg(theme::card())
             .border_b_1()
             .border_color(gpui::rgba(0xFFFFFF12))
             .child(left)
             .child(right)
+            .child(specular_highlight())
             .into_any_element()
     }
 

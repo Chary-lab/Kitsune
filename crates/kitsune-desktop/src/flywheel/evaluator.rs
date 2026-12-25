@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Evaluador automático del Data Flywheel: decide si un turno es apto para
 //! entrenamiento y construye la trayectoria en formato chat plano.
 
@@ -14,8 +12,6 @@ pub struct TurnSignals {
     pub iterations: u32,
     pub tool_calls: u32,
     pub distinct_tools: u32,
-    /// Nº de resultados de herramienta con error (is_error).
-    pub tool_errors: u32,
     /// Tras un error de herramienta hubo una llamada/verificación posterior correcta.
     pub recovered_from_error: bool,
     /// Nº de llamadas con argumentos JSON inválidos (parse_error).
@@ -28,8 +24,6 @@ pub struct TurnSignals {
     pub verified: bool,
     /// Nº de verificaciones conocidas que terminaron bien (exit_code 0).
     pub verify_ok: u32,
-    /// Nº de verificaciones conocidas que fallaron.
-    pub verify_failed: u32,
     /// La última verificación ocurrió DESPUÉS de la última edición y salió con exit_code 0.
     pub final_verify_exit_zero: bool,
     /// Nº de veces que el LoopGuard avisó/bloqueó por repetición.
@@ -132,23 +126,23 @@ fn reasoning_block(reasoning: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if trimmed.starts_with("<think") {
-        if let Some(open_end) = trimmed.find('>') {
-            let open = &trimmed[..=open_end];
-            let rest = &trimmed[open_end + 1..];
-            let lower = rest.to_ascii_lowercase();
-            if let Some(close_pos) = lower.rfind("</think") {
-                let close = &rest[close_pos..];
-                if close.ends_with('>') {
-                    let inner = &rest[..close_pos];
-                    return format!(
-                        "{open}{}{close}",
-                        recortar(inner.trim(), MAX_REASONING_CHARS)
-                    );
-                }
+    if trimmed.starts_with("<think")
+        && let Some(open_end) = trimmed.find('>')
+    {
+        let open = &trimmed[..=open_end];
+        let rest = &trimmed[open_end + 1..];
+        let lower = rest.to_ascii_lowercase();
+        if let Some(close_pos) = lower.rfind("</think") {
+            let close = &rest[close_pos..];
+            if close.ends_with('>') {
+                let inner = &rest[..close_pos];
+                return format!(
+                    "{open}{}{close}",
+                    recortar(inner.trim(), MAX_REASONING_CHARS)
+                );
             }
-            return format!("{open}{}", recortar(rest.trim(), MAX_REASONING_CHARS));
         }
+        return format!("{open}{}", recortar(rest.trim(), MAX_REASONING_CHARS));
     }
     format!("<think>{}</think>", recortar(trimmed, MAX_REASONING_CHARS))
 }
@@ -188,11 +182,11 @@ pub fn build_trajectory(system_prompt: &str, turn_messages: &[Message]) -> Vec<V
             }
             crate::agent::context::Role::Assistant => {
                 let mut text = String::new();
-                if let Some(reasoning) = msg.reasoning.as_deref() {
-                    if !reasoning.trim().is_empty() {
-                        text.push_str(&reasoning_block(reasoning));
-                        text.push('\n');
-                    }
+                if let Some(reasoning) = msg.reasoning.as_deref()
+                    && !reasoning.trim().is_empty()
+                {
+                    text.push_str(&reasoning_block(reasoning));
+                    text.push('\n');
                 }
                 let content = recortar(msg.content.trim(), MAX_USER_CHARS);
                 if !content.is_empty() {
@@ -244,7 +238,6 @@ mod tests {
             iterations: 3,
             tool_calls: 3,
             distinct_tools: 2,
-            tool_errors: 0,
             recovered_from_error: false,
             invalid_json_calls: 0,
             invalid_json_uncorrected: false,
@@ -252,7 +245,6 @@ mod tests {
             stop_reason: StopReason::Completed,
             verified: true,
             verify_ok: 1,
-            verify_failed: 0,
             final_verify_exit_zero: true,
             guard_nudges: 0,
         }
@@ -339,7 +331,6 @@ mod tests {
         // Un fallo intermedio seguido de una verificación final en verde es
         // exactamente la fricción que interesa entrenar: no se rechaza.
         let mut s = base();
-        s.verify_failed = 1;
         s.verify_ok = 2;
         let ev = evaluate(&s);
         assert!(ev.approved, "razones: {:?}", ev.reasons);
@@ -372,7 +363,6 @@ mod tests {
         s.iterations = 2;
         s.tool_calls = 2;
         s.distinct_tools = 1;
-        s.tool_errors = 1;
         s.recovered_from_error = true;
         let ev = evaluate(&s);
         assert!(ev.approved, "razones: {:?}", ev.reasons);

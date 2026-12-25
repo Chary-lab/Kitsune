@@ -746,8 +746,7 @@ pub fn render_panel(view: &AppView, cx: &mut Context<AppView>, plan: bool) -> An
             )
             .into_any_element()
     };
-    let mut timeline_rows: Vec<AnyElement> = Vec::new();
-    timeline_rows.push(timeline);
+    let timeline_rows: Vec<AnyElement> = vec![timeline];
     let timeline_section = section("Añadido en el tiempo", timeline_rows);
 
     // ---------------- Pie: Compactar + ventana + chips ----------------

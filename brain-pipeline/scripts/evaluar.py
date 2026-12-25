@@ -144,8 +144,15 @@ def analizar_salida(texto: str, expected: dict | None) -> dict:
     }
     if expected.get("tipo") == "general":
         claves = [str(k).lower() for k in expected.get("respuesta_contiene", [])]
-        r["general_ok"] = all(k in texto.lower() for k in claves) if claves else True
+        # La respuesta va después del último </think> (si lo hay); no debe llamar herramientas.
+        cuerpo = texto.rsplit(CLOSE_THINK, 1)[-1] if CLOSE_THINK in texto else texto
+        cuerpo = cuerpo.strip()
         r["sin_tools"] = not raw_calls
+        r["general_ok"] = (
+            bool(cuerpo)
+            and not raw_calls
+            and (all(k in cuerpo.lower() for k in claves) if claves else True)
+        )
     return r
 
 
@@ -183,6 +190,9 @@ def resumir(resultados: list[dict], expected_rows: list[dict]) -> dict:
     general_ok = (
         sum(1.0 for res, _ in general if res.get("general_ok")) / len(general) if general else 0.0
     )
+    general_sin_tools = (
+        sum(1.0 for res, _ in general if res.get("sin_tools")) / len(general) if general else 0.0
+    )
     coding_score = (
         0.20 * tool_rate
         + 0.15 * json_rate
@@ -191,7 +201,8 @@ def resumir(resultados: list[dict], expected_rows: list[dict]) -> dict:
         + 0.15 * verifica_rate
         + 0.15 * think_ok_rate
     )
-    global_score = 0.85 * coding_score + 0.15 * general_ok if general else coding_score
+    # 75% herramientas + 25% general: una regresión conversacional pesa lo suficiente.
+    global_score = 0.75 * coding_score + 0.25 * general_ok if general else coding_score
     return {
         "n_coding": n,
         "n_general": len(general),
@@ -204,6 +215,7 @@ def resumir(resultados: list[dict], expected_rows: list[dict]) -> dict:
         "think_ok_rate": round(think_ok_rate, 4),
         "avg_think_chars": round(avg_think, 1),
         "general_ok_rate": round(general_ok, 4),
+        "general_sin_tools_rate": round(general_sin_tools, 4),
         "coding_score": round(coding_score, 4),
         "score_global": round(global_score, 4),
     }
@@ -295,6 +307,7 @@ def comparar(antes: dict, despues: dict) -> dict:
         "think_ok_rate",
         "avg_think_chars",
         "general_ok_rate",
+        "general_sin_tools_rate",
         "score_global",
     ]
     deltas = {k: round(float(despues.get(k, 0)) - float(antes.get(k, 0)), 4) for k in claves}
@@ -313,6 +326,7 @@ def imprimir_comparativa(reporte: dict) -> None:
         "verificacion_rate",
         "think_ok_rate",
         "general_ok_rate",
+        "general_sin_tools_rate",
         "score_global",
     ]:
         print(

@@ -411,7 +411,7 @@ impl ModelsDevCache {
     }
 
     /// Ventana de contexto publicada para el modelo, si la caché la conoce.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn context_window(&self, env: &str, model_id: &str) -> Option<u64> {
         self.lookup(env, model_id)
             .and_then(|info| info.context_window)

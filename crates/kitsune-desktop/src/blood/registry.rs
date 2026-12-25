@@ -167,7 +167,7 @@ fn build_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "spawn_subagent",
-            description: "Lanza sub-agentes en paralelo con rol General, Explorador o Tester y devuelve los hallazgos consolidados. General y Tester pueden editar y verificar en modo BUILD; Explorador es solo lectura. Todos los roles pueden investigar en internet con web_search y web_fetch (ideal para delegar investigación web en paralelo al Explorador). En modo PLAN solo se permite el rol explorer.",
+            description: "Lanza sub-agentes en paralelo con rol General, Explorador o Tester y devuelve los hallazgos consolidados. General y Tester pueden editar y verificar en modo BUILD; Explorador es solo lectura. Todos los roles pueden investigar en internet con web_search y web_fetch (ideal para delegar investigación web en paralelo al Explorador). Agrupa hasta 6 tareas independientes en una sola llamada para paralelizar al máximo (cada tarea puede usar su propio rol). En modo PLAN solo se permite el rol explorer.",
             category: ToolCategory::ReadOnly,
             parameters: json!({
                 "type": "object",
@@ -278,6 +278,27 @@ fn build_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: "process_list",
+            description: "Lista los procesos en segundo plano (background: true) con estado vivo/muerto, PID, comando y rutas de log. Solo lectura; no mata nada.",
+            category: ToolCategory::ReadOnly,
+            parameters: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolSpec {
+            name: "process_kill",
+            description: "Mata el árbol de un proceso en segundo plano registrado por PID (taskkill /T /F en Windows) y lo elimina del registro. Devuelve el resultado de la operación.",
+            category: ToolCategory::Shell,
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "pid": {"type": "integer", "description": "PID del proceso en segundo plano a matar"}
+                },
+                "required": ["pid"]
+            }),
+        },
+        ToolSpec {
             name: "skill",
             description: "Skills del proyecto/globales: action 'list' (índice nombre+descripción+cuándo usar) o 'load' (carga el SKILL.md completo por nombre). Carga solo las skills que necesites.",
             category: ToolCategory::ReadOnly,
@@ -329,14 +350,14 @@ fn build_specs() -> Vec<ToolSpec> {
 pub fn category_of(name: &str) -> ToolCategory {
     // Lookup O(1) sin reconstruir los esquemas JSON (se invoca en cada tool call).
     match name {
-        "blood_map" | "blood_grep" | "blood_find" | "blood_json" | "read_file"
+        "blood_map" | "blood_grep" | "blood_find" | "blood_json" | "read_file" | "process_list"
         | "spawn_subagent" | "question" | "skill" | "web_search" | "web_fetch" => {
             ToolCategory::ReadOnly
         }
         "edit_file" | "write_file" | "create_project" | "memory" | "propose_learning" => {
             ToolCategory::Mutating
         }
-        "exec_shell" => ToolCategory::Shell,
+        "exec_shell" | "process_kill" => ToolCategory::Shell,
         "blood_verify" | "blood_run" => ToolCategory::Verify,
         _ => ToolCategory::Shell,
     }
@@ -560,11 +581,13 @@ mod tests {
             "skill",
             "memory",
             "propose_learning",
+            "process_list",
+            "process_kill",
         ] {
             assert!(names.contains(&expected), "falta {expected}");
         }
         // Orden determinista: las herramientas de aprendizaje van al final.
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 20);
         assert!(names.ends_with(&["skill", "memory", "propose_learning"]));
         let tokens = tools_token_estimate(false);
         assert!(tokens > 100 && tokens < 4500, "tokens de tools: {tokens}");

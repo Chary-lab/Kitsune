@@ -75,6 +75,7 @@ pub fn plan_allowed_tool(tool: &str) -> bool {
             | "propose_learning"
             | "web_search"
             | "web_fetch"
+            | "process_list"
     )
 }
 
@@ -1461,6 +1462,49 @@ mod tests {
             )
             .effect,
             Effect::Allow
+        );
+    }
+
+    #[test]
+    fn procesos_en_segundo_plano_permisos_segundo_modo() {
+        // process_list es solo lectura: permitido en PLAN y sin aprobación en Ask/Auto-Approve.
+        assert!(plan_allowed_tool("process_list"));
+        for mode in [AutonomyMode::Ask, AutonomyMode::AutoApprove] {
+            let p = policy(mode);
+            assert_eq!(
+                p.evaluate("process_list", &json!({})).effect,
+                Effect::Allow,
+                "process_list debe permitirse en {mode:?}"
+            );
+        }
+        let mut plan = policy(AutonomyMode::AutoApprove);
+        plan.set_agent_mode(AgentMode::Plan);
+        assert_eq!(
+            plan.evaluate("process_list", &json!({})).effect,
+            Effect::Allow,
+            "PLAN debe permitir process_list"
+        );
+
+        // process_kill no es de solo lectura: en PLAN se deniega; en Ask se pide
+        // aprobación; en Auto-Approve se permite.
+        let mut plan = policy(AutonomyMode::AutoApprove);
+        plan.set_agent_mode(AgentMode::Plan);
+        assert_eq!(
+            plan.evaluate("process_kill", &json!({"pid": 1})).effect,
+            Effect::Deny,
+            "PLAN debe denegar process_kill"
+        );
+        let ask = policy(AutonomyMode::Ask);
+        assert_eq!(
+            ask.evaluate("process_kill", &json!({"pid": 1})).effect,
+            Effect::Ask,
+            "Ask debe pedir aprobación para process_kill"
+        );
+        let auto = policy(AutonomyMode::AutoApprove);
+        assert_eq!(
+            auto.evaluate("process_kill", &json!({"pid": 1})).effect,
+            Effect::Allow,
+            "Auto-Approve debe permitir process_kill"
         );
     }
 }

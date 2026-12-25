@@ -253,7 +253,7 @@ pub fn credential_connection_ex(
 }
 
 /// Conexión efectiva de la credencial sin proveedor desactivado.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn credential_connection(cred: &ProviderCredential) -> Option<ProviderConnection> {
     credential_connection_ex(cred, false)
 }
@@ -300,7 +300,6 @@ pub enum Command {
     },
     /// Nivel de esfuerzo de razonamiento solicitado al proveedor
     /// (`auto`, `off`, `low`, `medium`, `high`, `max`, `minimal`, `xhigh`, `none`).
-    #[allow(dead_code)]
     SetReasoningEffort {
         effort: String,
     },

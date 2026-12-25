@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Envío anónimo y diferido de trayectorias aprobadas al endpoint del Data Flywheel.
 
 use std::collections::VecDeque;
@@ -145,24 +143,9 @@ pub fn cancel_pending() -> usize {
 }
 
 /// Nº de trayectorias pendientes en cola.
+#[cfg(test)]
 pub fn pending_count() -> usize {
     lock_queue().len()
-}
-
-/// Extrae toda la cola y envía lo pendiente ahora mismo (para tests con un servidor local o
-/// al cerrar la app). Devuelve cuántas se enviaron con éxito (HTTP 2xx).
-pub async fn flush_pending_now() -> usize {
-    let pending: Vec<Pending> = {
-        let mut q = lock_queue();
-        q.drain(..).collect()
-    };
-    let mut sent = 0usize;
-    for item in pending {
-        if send_one(&item).await {
-            sent += 1;
-        }
-    }
-    sent
 }
 
 async fn send_one(pending: &Pending) -> bool {

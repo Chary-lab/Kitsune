@@ -356,8 +356,7 @@ pub(crate) fn prune_stale_tool_outputs_with_tokens(
             else {
                 continue;
             };
-            if content.chars().count() <= min_chars
-                || content.starts_with(PRUNED_TOOL_PLACEHOLDER)
+            if content.chars().count() <= min_chars || content.starts_with(PRUNED_TOOL_PLACEHOLDER)
             {
                 continue;
             }
@@ -378,15 +377,15 @@ pub(crate) fn prune_stale_tool_outputs_with_tokens(
         history[..first_kept_tool]
             .iter()
             .rposition(|message| role_of(message) == "assistant")
-            .filter(|index| last_user.map_or(true, |user| *index > user))
+            .filter(|index| last_user.is_none_or(|user| *index > user))
     } else {
         None
     };
     if last_user.is_some() || current_turn_cutoff.is_some() {
         let min_args_chars = 120usize;
         for (index, message) in history.iter_mut().enumerate() {
-            let eligible = last_user.map_or(false, |user| index < user)
-                || current_turn_cutoff.map_or(false, |cutoff| index < cutoff);
+            let eligible = last_user.is_some_and(|user| index < user)
+                || current_turn_cutoff.is_some_and(|cutoff| index < cutoff);
             if !eligible || role_of(message) != "assistant" {
                 continue;
             }
@@ -964,7 +963,10 @@ mod tests {
         assert!(args[2].contains("f2.txt"));
         assert!(args[3].contains("f3.txt"));
         // Idempotente en una segunda pasada.
-        assert_eq!(prune_stale_tool_outputs(&mut history, 2, 400).pruned_tool_calls, 0);
+        assert_eq!(
+            prune_stale_tool_outputs(&mut history, 2, 400).pruned_tool_calls,
+            0
+        );
     }
 
     #[test]

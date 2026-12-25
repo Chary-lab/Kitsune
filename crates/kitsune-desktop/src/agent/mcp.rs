@@ -737,7 +737,6 @@ async fn wait_cancel(cancel: &crate::agent::client::CancelFlag) {
 /// y enruta las llamadas `mcp__servidor__tool` hacia su proceso.
 pub struct McpManager {
     /// Workspace del último `refresh` (se conserva para diagnósticos futuros).
-    #[allow(dead_code)]
     workspace: PathBuf,
     sessions: BTreeMap<String, McpSession>,
     statuses: Vec<McpServerStatus>,
@@ -771,7 +770,7 @@ impl McpManager {
     }
 
     /// Cierra las sesiones actuales, recarga la configuración (`.kitsune/mcp.json`
-    /// + plugins habilitados, solo si el workspace es confiable) y arranca los
+    /// y plugins habilitados, solo si el workspace es confiable) y arranca los
     /// servidores habilitados. Los errores de un servidor no afectan al resto.
     pub async fn refresh(
         &mut self,
@@ -890,14 +889,9 @@ impl McpManager {
         self.statuses.clone()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn statuses(&self) -> &[McpServerStatus] {
         &self.statuses
-    }
-
-    #[allow(dead_code)]
-    pub fn statuses_cloned(&self) -> Vec<McpServerStatus> {
-        self.statuses.clone()
     }
 
     pub fn tool_specs(&self) -> Vec<McpToolSpec> {
@@ -1351,7 +1345,6 @@ mod tests {
         assert!(manager.tool_specs().is_empty());
         assert_eq!(manager.tokens(false), 0);
         assert_eq!(manager.tokens(true), 0);
-        assert_eq!(manager.statuses_cloned(), Vec::new());
 
         manager.specs.push(McpToolSpec {
             name: "mcp__docs__buscar".to_string(),

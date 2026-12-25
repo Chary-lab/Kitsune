@@ -8,7 +8,9 @@ fn main() {
         let icon = std::path::Path::new("../../resources/icon.ico");
         println!("cargo:rerun-if-changed={}", icon.display());
         if !icon.exists() {
-            println!("cargo:warning=resources/icon.ico no existe; el .exe usará el icono por defecto");
+            println!(
+                "cargo:warning=resources/icon.ico no existe; el .exe usará el icono por defecto"
+            );
             return;
         }
         let mut res = winresource::WindowsResource::new();

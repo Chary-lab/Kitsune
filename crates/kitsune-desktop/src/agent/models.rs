@@ -60,7 +60,6 @@ impl ModelSpec {
     /// Niveles de esfuerzo de razonamiento disponibles: vacío si el modelo no
     /// razona; los publicados por models.dev (normalizados y sin duplicados) o
     /// el conjunto seguro `low`/`medium`/`high` por defecto.
-    #[allow(dead_code)]
     pub fn available_reasoning_efforts(&self) -> Vec<String> {
         if !self.reasoning {
             return Vec::new();
@@ -79,17 +78,14 @@ impl ModelSpec {
         }
     }
 
-    #[allow(dead_code)]
     pub fn supports_vision(&self) -> bool {
         self.vision
     }
 
-    #[allow(dead_code)]
     pub fn supports_video(&self) -> bool {
         self.video
     }
 
-    #[allow(dead_code)]
     pub fn supports_tools(&self) -> bool {
         self.tool_call
     }
@@ -501,27 +497,6 @@ pub fn build_catalog() -> Vec<ModelSpec> {
     models
 }
 
-/// Modelo integrado de reserva (`gpt-4o-mini`) para estado y motor cuando no
-/// hay catálogo disponible.
-#[allow(dead_code)]
-pub fn fallback_model() -> ModelSpec {
-    spec(
-        "gpt-4o-mini",
-        "GPT-4o mini",
-        "OpenAI",
-        ProviderKind::OpenAiCompatible,
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "https://api.openai.com/v1",
-        128_000,
-        8_192,
-        0.15,
-        0.60,
-        0.5,
-        1.0,
-    )
-}
-
 /// ¿El proveedor indicado está en la lista de desactivados? La comparación es
 /// insensible a mayúsculas y acepta tanto la variable de entorno (`key_env`)
 /// como la etiqueta visible (`provider_label`). Para OpenCode, cualquiera de
@@ -548,7 +523,7 @@ pub fn provider_is_disabled(disabled_providers: &[String], key_env: &str, label:
 /// ¿El proveedor de este modelo tiene API activa? Credencial específica del
 /// proveedor en Ajustes/sesión o variable de entorno propia. `KITSUNE_API_KEY`
 /// genérico y el override de sesión solo valen para el endpoint propio.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn provider_is_active(
     model: &ModelSpec,
     creds: &[ProviderCredential],
@@ -705,9 +680,6 @@ mod tests {
         let models = build_catalog();
         assert!(models.iter().all(|m| !m.is_mock()));
         assert_eq!(models.first().map(|m| m.id.as_str()), Some("gpt-4o-mini"));
-        let fallback = fallback_model();
-        assert_eq!(fallback.id, "gpt-4o-mini");
-        assert!(!fallback.is_mock());
     }
 
     #[test]
@@ -735,12 +707,16 @@ mod tests {
         };
         // Una credencial genérica KITSUNE_API_KEY no activa proveedores ajenos.
         assert!(!provider_is_active(&strict, &[], ""));
-        assert!(!provider_is_active(&strict, &[generic.clone()], ""));
+        assert!(!provider_is_active(
+            &strict,
+            std::slice::from_ref(&generic),
+            ""
+        ));
         // El override de sesión solo vale para el endpoint propio.
         assert!(!provider_is_active(&strict, &[], "sk-override"));
         assert!(!provider_is_active(
             &strict,
-            &[generic.clone()],
+            std::slice::from_ref(&generic),
             "sk-override"
         ));
         // Credencial con el label del proveedor o con su variable correcta sí activa.

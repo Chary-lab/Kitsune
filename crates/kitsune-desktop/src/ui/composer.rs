@@ -27,9 +27,9 @@ use crate::ui::{key_chip, specular_highlight, truncate_chars};
 /// disco en cada frame mientras el popover permanece abierto. TTL corto (1 s)
 /// para que una skill recién guardada aparezca casi de inmediato.
 fn cached_skills_for_ui(workspace: &Path, state_dir: &Path) -> Vec<(SkillMeta, String)> {
+    type SkillsCacheEntry = (Instant, PathBuf, PathBuf, Vec<(SkillMeta, String)>);
     const TTL: Duration = Duration::from_millis(1000);
-    static CACHE: OnceLock<Mutex<Option<(Instant, PathBuf, PathBuf, Vec<(SkillMeta, String)>)>>> =
-        OnceLock::new();
+    static CACHE: OnceLock<Mutex<Option<SkillsCacheEntry>>> = OnceLock::new();
     let now = Instant::now();
     let mut guard = CACHE
         .get_or_init(|| Mutex::new(None))

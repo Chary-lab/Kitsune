@@ -105,8 +105,6 @@ impl SettingsSection {
 /// Pestaña de sesión: snapshot completo del estado visible de una conversación.
 #[derive(Clone, Debug)]
 pub struct SessionTab {
-    #[allow(dead_code)]
-    pub id: u64,
     pub title: String,
     /// Modelo propio de la pestaña (vacío = usar el modelo global).
     pub model_id: String,
@@ -128,7 +126,6 @@ pub struct SessionTab {
 impl SessionTab {
     pub fn empty(id: u64, context_window: u64) -> Self {
         Self {
-            id,
             title: format!("Sesión {id}"),
             model_id: String::new(),
             messages: Vec::new(),
@@ -427,10 +424,6 @@ pub struct AppState {
     pub disabled_mcp_servers: Vec<String>,
     /// Plugins declarativos deshabilitados desde Ajustes → Extensiones (persistentes).
     pub disabled_plugins: Vec<String>,
-    /// Catálogo inicial recibido al construir el estado (compatibilidad). No se
-    /// restaura al desconectar proveedores ni al fallar el descubrimiento.
-    #[allow(dead_code)]
-    pub base_models: Vec<ModelSpec>,
     /// Estado del descubrimiento de modelos por `env` de proveedor.
     pub discovery: std::collections::HashMap<String, ProviderDiscoveryStatus>,
     /// Perfil automático del modelo de `spawn_subagent`.
@@ -612,7 +605,6 @@ impl AppState {
             window_tokens: context_window,
             ..ContextBreakdown::default()
         };
-        let base_models = models.clone();
         // Límites iniciales: variables de entorno si están definidas (con clamp);
         // si no, valores por defecto (24 pasos y 1.50 USD por turno).
         let max_steps = std::env::var("KITSUNE_MAX_STEPS")
@@ -645,7 +637,6 @@ impl AppState {
             mcp_servers: Vec::new(),
             disabled_mcp_servers: Vec::new(),
             disabled_plugins: Vec::new(),
-            base_models,
             discovery: std::collections::HashMap::new(),
             subagent_profile: SubagentProfile::Fast,
             agent_behavior: AgentBehavior::Balanced,
@@ -1556,9 +1547,7 @@ impl AppState {
     /// Devuelve `Some(model_id)` si el modelo de la pestaña difiere del actual
     /// y se cambió a él (para que el caller avise al motor).
     pub fn load_tab_snapshot(&mut self, idx: usize) -> Option<String> {
-        let Some(tab) = self.tabs.get(idx).cloned() else {
-            return None;
-        };
+        let tab = self.tabs.get(idx).cloned()?;
         let tab_model_id = tab.model_id.clone();
         self.active_tab = idx;
         self.messages = tab.messages;
@@ -1598,11 +1587,11 @@ impl AppState {
         } else {
             None
         };
-        if let Some(target) = tab_model {
-            if target != self.model_id {
-                self.model_id = target.clone();
-                changed = Some(target);
-            }
+        if let Some(target) = tab_model
+            && target != self.model_id
+        {
+            self.model_id = target.clone();
+            changed = Some(target);
         }
         if let Some(spec) = self.models.iter().find(|m| m.id == self.model_id).cloned() {
             self.telemetry.context_window = spec.context_window;
@@ -2821,7 +2810,7 @@ mod tests {
         assert!(s.messages.is_empty());
         s.begin_prompt("Otro chat");
         assert_eq!(s.tabs.len(), 1);
-        assert_eq!(s.tabs[0].id, 2);
+        assert_eq!(s.tabs[0].title, "Otro chat");
     }
 
     #[test]
@@ -3968,14 +3957,6 @@ mod tests {
             synth_cred("KITSUNE_TEST_NO_EXISTE_B", "Proveedor B", "sk-b"),
         ];
         let mut s = synth_state(models, creds);
-        // Catálogo estático de reserva con un modelo del proveedor A: no debe
-        // restaurarse al desconectar.
-        s.base_models = vec![synth_model(
-            "estatico-a",
-            "Estático A",
-            "Proveedor A",
-            "KITSUNE_TEST_NO_EXISTE_A",
-        )];
         s.select_model_local("alpha-uno");
         s.begin_provider_discovery("KITSUNE_TEST_NO_EXISTE_A");
         s.clear_provider_discovery("KITSUNE_TEST_NO_EXISTE_A", "Proveedor A");
@@ -5023,7 +5004,7 @@ mod tests {
             iterations: 3,
             error: None,
         });
-        let assistants: Vec<(u32, String, Option<bool>, Option<String>, bool)> = s
+        let assistants: Vec<_> = s
             .messages
             .iter()
             .filter_map(|m| match m {

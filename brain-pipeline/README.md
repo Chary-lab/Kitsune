@@ -3,6 +3,9 @@
 Ciclo autónomo de mejora semanal para **Kitsune 1.0.0-0.8B**, el modelo local gratuito que
 sirve el host embebido **Kitsune Power** (`llama.cpp` embebido + GGUF) dentro del binario de Kitsune.
 
+> **Guía obligatoria de entrenamiento:** [`docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md`](../docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md)
+> — versiones (`transformers` v5), LoRA 16-bit, packing, máscara de respuestas, longitudes y GGUF.
+
 ```text
 Kitsune (desktop)                         Nube gratuita                              Usuarios
 ─────────────────                         ─────────────                              ───────
@@ -73,16 +76,20 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
 ## 4. Kaggle (GPU) y GitHub Actions
 
 1. Crea el **dataset privado** `TU_USUARIO/kitsune-flywheel` y el **repo de modelo público**
-   `TU_USUARIO/Kitsune-1.0-0.8B-GGUF` en Hugging Face. Sube `data/base_curada.jsonl` (raíz) y
-   `pipeline/scripts/*.py` al dataset (o deja que lo haga tu primer despliegue).
+   `TU_USUARIO/Kitsune-1.0-0.8B-GGUF` en Hugging Face. Sube `data/base_curada.jsonl`,
+   `seed_*.jsonl`, `base_curada_*.jsonl`, `eval_set.jsonl`, `seed_manifest.json` y
+   `pipeline/scripts/*.py` al dataset privado.
 2. Notebook/kernel de Kaggle: usa `brain-pipeline/kaggle/kaggle_train.py` y
    `brain-pipeline/kaggle/kernel-metadata.json` (`enable_gpu`, `enable_internet`, `is_private`).
-   El script instala Unsloth/TRL/PEFT/accelerate, descarga `base_curada.jsonl`,
-   `seed_10k.jsonl`, `base_curada_3k.jsonl`, `eval_set.jsonl`, `state/**` y `pipeline/scripts/`
-   del dataset privado. Si existen los ficheros semilla usa el modo seed (7.000 nuevas + 3.000
-   base curada, sin dedup del inbox); si no, ejecuta deduplicar → entrenar → publicar. Define
-   `HF_DATASET_REPO` y `HF_MODEL_REPO` (por entorno o sustituyendo `TU_USUARIO`).
-   Para generar el seed localmente: `python brain-pipeline/scripts/generar_seed_10k.py`.
+   El script instala Unsloth/TRL/PEFT/accelerate, descarga `base_curada*.jsonl`, `eval_set.jsonl`,
+   `state/**`, `curated/**` y `pipeline/scripts/` del dataset privado. En modo seed
+   (`KITSUNE_SEED_MODE=1`) prefiere el **seed 15k** (`seed_15k.jsonl` + `base_curada_4500.jsonl`)
+   y cae al 10k (`seed_10k.jsonl` + `base_curada_3k.jsonl`) si el 15k no está; si no hay seed,
+   ejecuta deduplicar → entrenar → publicar. Define `HF_DATASET_REPO` y `HF_MODEL_REPO` (por
+   entorno o sustituyendo `TU_USUARIO`).
+   Generación local de datasets:
+   `python brain-pipeline/scripts/generar_seed_10k.py` (10k) y
+   `python brain-pipeline/scripts/generar_seed_10k.py --nuevas 10500 --base 4500` (15k, ~30% general).
 3. Secretos: en Kaggle, `Add-ons → Secrets → HF_TOKEN` (y adjúntalo al notebook). En GitHub,
    `KAGGLE_API_TOKEN` (token `KGAT_…` de Kaggle → Settings → API Tokens) y `HF_TOKEN` si usas
    otros workflows.
@@ -102,25 +109,30 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
    entrena, **no borra el inbox** y devuelve el estado para que los aportes se acumulen hasta la
    próxima semana. Para una mejora continua, todo lo aceptado se archiva en `curated/` del dataset
    y cada entrenamiento usa **replay acumulativo**: hasta `MAX_COMUNIDAD` (7000) = nuevas aceptadas
-   + historial curado muestreado de forma determinista, más 30 % de base curada; se entrena desde
-   la base limpia `unsloth/Qwen3.5-0.8B` para evitar olvido/drift. `curated/seed_10k.jsonl` es el
-   historial inicial que respalda al `1.1.0`. Para una mejora crítica/importante que no pueda
-   esperar, se puede forzar con `FORZAR_ENTRENAMIENTO=1` (o `workflow_dispatch` con `forzar=true`).
-   El seed beta de 10k (`seed_10k.jsonl` + `base_curada_3k.jsonl`) solo se usa con
-   `KITSUNE_SEED_MODE=1`; las corridas semanales usan el inbox y `base_curada_3k.jsonl` como base
-   curada.
-6. **Auto-actualización en clientes**: el motor local usa por defecto el repo comunitario
-   (`Kitsune-1.0-0.8B-GGUF`) y descarga `Kitsune-1.0-0.8B-Q4_K_M.gguf`; si el repo aún no tiene
-   GGUF o falla, cae a la base `unsloth/Qwen3.5-0.8B-GGUF`. El cliente comprueba la revisión
-   `main` cada `KITSUNE_MODEL_CHECK_SECS` (6 h) y además un task en segundo plano
-   (`KITSUNE_UPDATE_CHECK_SECS`, 30 min por defecto) avisa de una versión nueva, la descarga sin
-   tocar el GGUF cargado y la instala automáticamente en el siguiente turno, sin reiniciar.
+   + historial curado muestreado de forma determinista, más base curada y un **colchón mínimo del
+   25% de ejemplos generales** (`PROPORCION_GENERAL_MIN=0.25`; se añaden desde la base si faltan)
+   para que el modelo no olvide conversar ni responda con herramientas a saludos/preguntas
+   generales. Se entrena desde la base limpia `unsloth/Qwen3.5-0.8B` para evitar olvido/drift.
+   Para una mejora crítica/importante que no pueda esperar, se puede forzar con
+   `FORZAR_ENTRENAMIENTO=1` (o `workflow_dispatch` con `forzar=true`).
+   El modo seed (`KITSUNE_SEED_MODE=1`) es manual: usa `seed_15k.jsonl` + `base_curada_4500.jsonl`
+   (15.000 filas, ~30% general) o, si no existe, `seed_10k.jsonl` + `base_curada_3k.jsonl`;
+   las corridas semanales usan el inbox y `base_curada_4500.jsonl` > `base_curada_3k.jsonl` >
+   `base_curada.jsonl` como base curada.
+6. **Modelo por defecto en clientes**: tras el reset a la base, `Kitsune Power` usa por defecto la
+   **base limpia** `unsloth/Qwen3.5-0.8B-GGUF` (`Kitsune 1.0.0-0.8B` sin tocar). El repo
+   comunitario (`Kitsune-1.0-0.8B-GGUF`, archivo `Kitsune-1.0-0.8B-Q4_K_M.gguf`) es **opt-in**
+   con `KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO`; cuando se configura, el cliente
+   comprueba la revisión `main` cada `KITSUNE_MODEL_CHECK_SECS` (6 h) y además un task en segundo
+   plano (`KITSUNE_UPDATE_CHECK_SECS`, 30 min por defecto) avisa de una versión nueva, la descarga
+   sin tocar el GGUF cargado y la instala automáticamente en el siguiente turno, sin reiniciar.
 
 ### Versionado SemVer del modelo
 
 La base parte de **`1.0.0`**. En cada publicación con entrenamiento nuevo,
 `3_publicar.py` lee `state/version.json` (dataset) y `eval_reporte.json` (evaluación
-antes/después sobre `eval_set.jsonl`, 100 tareas de código + 12 generales) y aplica SemVer:
+antes/después sobre `eval_set.jsonl`, 100 tareas de código + 36 generales; `score_global` =
+0.75·coding + 0.25·general) y aplica SemVer:
 
 | Cambio | Regla | Ejemplo |
 |---|---|---|
@@ -146,10 +158,10 @@ python brain-pipeline/scripts/3_publicar.py --entrenado
 | Script | Qué hace |
 |---|---|
 | `1_deduplicar.py` | Descarga `inbox/**` y `state/**` del dataset. Descarta duplicados exactos (SHA-256 del JSON canónico, incluida la base curada y lo ya visto) y trayectorias con similitud semántica **> 0.85** (`sentence-transformers/all-MiniLM-L6-v2`, CPU) frente a la base curada, lo ya entrenado y lo aceptado en la tanda. |
-| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% base curada** (`base_curada_3k.jsonl` en modo semanal, `data/base_curada.jsonl` como fallback), acota los bloques `…` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback (el motor local usa `llama.cpp` embebido con GGUF `q4_k_m`). Aplica el umbral `MIN_NUEVAS` (1000 por defecto; `FORZAR_ENTRENAMIENTO=1` para críticas). Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. |
+| `2_entrenar.py` | Mezcla **70% nuevas únicas + base curada** (`base_curada_4500.jsonl` > `base_curada_3k.jsonl` > `data/base_curada.jsonl`), descarta tool_calls con JSON inválido, garantiza **≥25% de ejemplos generales** (`PROPORCION_GENERAL_MIN=0.25`; falla si no puede), acota los bloques `<think>` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, mide longitudes reales con el tokenizer (`MAX_LEN=2048` por defecto; descarta los ejemplos que no caben y avisa si superan el 5%), entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con **LoRA 16-bit** de Unsloth (recomendado para Qwen3.5; sin fallback silencioso a 4-bit: `QLORA=1` es solo emergencia explícita), `r=16/alpha=16`, `bias="none"`, `use_gradient_checkpointing="unsloth"`, `num_train_epochs = 1`, batch efectivo 16 (2×8), `lr=2e-4`, warmup automático ~5%, `adamw_8bit`, `dataset_num_proc=1`, precisión `auto` (bf16/fp16/fp32 según GPU) y **packing automático** de Unsloth (`PACKING=1|0` para forzarlo). Enmascara prompts con `train_on_responses_only` y verifica que queden etiquetas; exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback (el motor local usa `llama.cpp` embebido con GGUF `q4_k_m`). Aplica el umbral `MIN_NUEVAS` (1000 por defecto; `FORZAR_ENTRENAMIENTO=1` para críticas). Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. Detalles en `docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md`. |
 | `3_publicar.py` | Con `--entrenado` (o `ENTRENADO=1`) calcula la nueva versión SemVer, actualiza `flywheel_meta.json`, sube el GGUF + `mmproj` (si existe) + `flywheel_meta.json` + `version.json` + model card dinámica (`Kitsune {version}-0.8B`) al repo de modelo; después actualiza `state/…` en el dataset y elimina los `inbox/…` procesados. Sin entrenamiento solo cierra estado e inbox. Si la subida falla, el inbox queda intacto para el reintento. |
-| `evaluar.py` | Benchmark antes/después: llamada a herramienta con JSON válido, acierto de primera herramienta/argumentos, intención de verificar (`exec_shell`/`blood_verify`/`blood_run`), bloque `…` conciso (≤1200 chars, contemplando que Qwen3.5 con `enable_thinking` ya abre el bloque en el prompt) y no regresión en preguntas generales. Generación greedy por lotes en GPU. |
-| `generar_seed_10k.py` | Generador determinista del seed: 7.000 trayectorias nuevas (todas las familias) + 3.000 base curada (familias limpias) + `eval_set.jsonl` (100 código + 12 generales), con validación de esquema/JSON y manifiesto SHA-256. |
+| `evaluar.py` | Benchmark antes/después: llamada a herramienta con JSON válido, acierto de primera herramienta/argumentos, intención de verificar (`exec_shell`/`blood_verify`/`blood_run`), bloque conciso (≤1200 chars, contemplando que Qwen3.5 con `enable_thinking` ya abre el bloque en el prompt) y **36 preguntas generales** (incluye saludos/agradecimientos; una respuesta general solo puntúa si responde texto **sin tool calls**). Generación greedy por lotes en GPU; `score_global = 0.75·coding + 0.25·general`. |
+| `generar_seed_10k.py` | Generador determinista del seed: por defecto 7.000 nuevas + 3.000 base (10k); con `--nuevas 10500 --base 4500` produce `seed_15k.jsonl` + `base_curada_4500.jsonl`. Incluye la familia `general_chat` (~30% del 15k) que responde sin herramientas, excluye `invalid_json` (solo tool_calls con JSON estricto), genera `eval_set.jsonl` (100 código + 36 generales) y `seed_manifest.json` con SHA-256 y proporción general. |
 
 Pruebas locales sin GPU ni red (con `--entrada-local` y `--sin-semantica`):
 
@@ -165,16 +177,24 @@ python brain-pipeline/scripts/2_entrenar.py --sin-gpu
 **Cliente Kitsune**:
 - `KITSUNE_FLYWHEEL_ENDPOINT`, `KITSUNE_FLYWHEEL_TOKEN`, `KITSUNE_FLYWHEEL_DELAY_SECS` (12),
   `KITSUNE_FLYWHEEL_DISABLED=1`.
-- `KITSUNE_MODEL_REPO` (por defecto repo comunitario; fallback base `unsloth/Qwen3.5-0.8B-GGUF`),
-  `KITSUNE_MODEL_FILE`, `KITSUNE_MODEL_REVISION`, `KITSUNE_MODEL_CHECK_SECS` (6 h por defecto),
+- `KITSUNE_MODEL_REPO` (**opt-in**: por defecto se usa la base limpia `unsloth/Qwen3.5-0.8B-GGUF`;
+  al definirlo apunta al repo comunitario `recargarcod1/Kitsune-1.0-0.8B-GGUF`),
+  `KITSUNE_COMMUNITY_MODEL_REPO`, `KITSUNE_MODEL_FILE`, `KITSUNE_MODEL_REVISION`,
+  `KITSUNE_MODEL_CHECK_SECS` (6 h por defecto),
   `KITSUNE_UPDATE_CHECK_SECS` (30 min por defecto; aviso + descarga en segundo plano), `HF_TOKEN`.
 
 **Scripts**: `HF_TOKEN`, `HF_DATASET_REPO`, `HF_MODEL_REPO`, `BASE_MODEL` (`unsloth/Qwen3.5-0.8B`),
 `BASE_CURADA`, `NUEVAS_PATH`, `EVAL_PATH`, `EVAL_BATCH` (8), `EVAL_MAX_NEW_TOKENS` (256),
 `UMBRAL_SEMANTICO` (0.85), `MODELO_EMBEDDINGS`, `MAX_REFERENCIAS`, `NOMBRE_GGUF`,
-`GGUF_METHODS` (`q4_k_m,UD-Q4_K_XL`), `EPOCAS` (1), `MAX_LEN`, `MAX_PASOS` (pruebas de humo),
-`MIN_NUEVAS` (1000), `MAX_COMUNIDAD` (7000), `FORZAR_ENTRENAMIENTO` (`1` para mejora crítica), `KITSUNE_SEED_MODE`
-(`1` solo para la beta seed 10k),
+`GGUF_METHODS` (`q4_k_m,UD-Q4_K_XL`), `EPOCAS` (1), `MAX_LEN` (2048), `MAX_PASOS` (pruebas de humo),
+`BATCH_SIZE` (2), `GRAD_ACC` (8), `LEARNING_RATE` (2e-4), `WEIGHT_DECAY` (0.01), `WARMUP_STEPS`
+(auto: 5% de pasos), `LORA_R`/`LORA_ALPHA` (16/16), `LORA_DROPOUT` (0), `LORA_TARGETS`,
+`PRECISION` (`auto` = bf16 en Ampere+, fp16 en T4; `fp32` ante NaN), `PACKING` (`auto`; `1`/`0`
+fuerza), `QLORA` (`0`; no recomendado en Qwen3.5), `SEED` (3407), `MAX_THINK_CHARS` (1200),
+`PROPORCION_GENERAL_MIN` (0.25), `PERMITIR_SIN_GENERAL` (0), `KITSUNE_SEED_FILE` /
+`KITSUNE_BASE_SEED_FILE` (override del par seed), `MIN_NUEVAS` (1000), `MAX_COMUNIDAD` (7000),
+`FORZAR_ENTRENAMIENTO` (`1` para mejora crítica), `KITSUNE_SEED_MODE` (`1` solo para seed manual),
+`KITSUNE_ALL_GPUS` (`0`: solo GPU 0; `1`: todas),
 `MODEL_VERSION_BUMP` (`major`/`minor`/`patch`), `MODEL_VERSION` (`x.y.z` forzada).
 
 ## 6. Esquema de una trayectoria
@@ -185,35 +205,37 @@ python brain-pipeline/scripts/2_entrenar.py --sin-gpu
 
 - El cliente exporta solo roles `system`/`user`/`assistant` (los resultados de herramientas van
   como mensajes `user` con `[Resultado de la herramienta `nombre`]`), y el Worker además acepta `tool`.
-- `data/base_curada.jsonl` contiene 18 trayectorias semilla con el mismo formato: se mezclan
-  siempre al 30% para evitar *Model Collapse* (la base ampliada del seed es
-  `base_curada_3k.jsonl`).
+- `data/base_curada.jsonl` contiene 30 trayectorias semilla (18 de herramientas + 12 generales)
+  con el mismo formato: se mezclan como base curada para evitar *Model Collapse* y proteger la
+  conversación (la base ampliada es `base_curada_4500.jsonl` / `base_curada_3k.jsonl`).
+- Las trayectorias generales (`general_chat`) usan `system` + `user` + `assistant` con
+  `…` y **sin** `<tool_call>`; el modelo aprende a responder saludos, preguntas y datos generales
+  directamente.
 
-## 8. Estado real de la beta (25/12/2026)
+## 8. Estado real tras el reset (25/12/2026)
 
-- **Publicado**: `recargarcod1/Kitsune-1.0-0.8B-GGUF` versión **`1.1.0`** (base `1.0.0` →
-  mejora `+59.4 pts` en `score_global` ⇒ bump MINOR).
-- **Archivos**: `Kitsune-1.0-0.8B-Q4_K_M.gguf` (547,314,272 bytes),
-  `Kitsune-1.0-0.8B-Q4_K_M-mmproj-F16.gguf` (204,986,784 bytes), `README.md`,
-  `flywheel_meta.json`, `version.json`, `eval_reporte.json`.
-  SHA-256 del GGUF principal: `606832fde6d56c1d71e34cae193672e65ee7b54fa57227d65f752e4042cb8540`.
-- **Entrenamiento**: 7.000 nuevas + 3.000 base curada = 10.000 trayectorias, 1 época, 625 pasos,
-  T4 x2, `train_loss 0.0623` (en la corrida fp32 de la beta).
-- **Evaluación (112 tareas)**: antes `score_global 0.125` (0 % tool calls, 0 % JSON válido,
-  83,3 % generales) → después **`0.7192`** (100 % tool calls, 100 % JSON válido, 100 % primera
-  herramienta, 100 % argumentos, 19 % verificación en el primer turno, 66,7 % generales).
-  `think_ok` de esa corrida quedó en 0 por un bug de medición del evaluador (la plantilla
-  Qwen3.5 ya abre el bloque en el prompt); `evaluar.py` ya lo contempla para las próximas.
-  Aviso: hay una regresión de −16,7 pts en preguntas generales; las próximas tandas deberían
-  incluir respuestas directas/QA general para equilibrar.
-- **Dataset privado**: `state/version.json` (`1.1.0`), `state/ultima_publicacion.json`,
-  `reports/eval_reporte_latest.json`, `seed_10k.jsonl`, `base_curada_3k.jsonl`,
-  `eval_set.jsonl`, `curated/seed_10k.jsonl` (historial acumulativo inicial) y
-  `pipeline/scripts/*.py`.
-- **Autonomía**: el cliente `Kitsune Power` ya usa `llama.cpp` embebido, GGUF Q4_K_M (~533–547 MB),
-  apagado al cambiar a un modelo de API, aviso + descarga en segundo plano de nuevas versiones y
-  fallback a la base `1.0.0`. El workflow semanal está configurado con kernel privado y umbral de
-  1.000 trayectorias; falta hacer un disparo de prueba completo del workflow.
+- **Base limpia `1.0.0` restaurada en HF**: `recargarcod1/Kitsune-1.0-0.8B-GGUF` contiene ahora
+  `Kitsune-1.0-0.8B-Q4_K_M.gguf` y `mmproj` copiados sin modificar de
+  `unsloth/Qwen3.5-0.8B-GGUF`, con `version.json` en `1.0.0`. El `1.1.0` anterior (10.000
+  trayectorias 100% tool calls, regresión general −16,7 pts y herramientas ante saludos) quedó
+  **retirado**. El dataset privado también tiene `state/version.json` en `1.0.0`.
+- **Harness limpio**: se eliminaron del `local_engine.rs` el fast-path social, la instrucción
+  prioritaria para saludos, el bloqueo de tool calls por saludo y la reparación permisiva
+  `reparar_json_tool`. El parser `<tool_call>` exige JSON estricto; el prompt vuelve a coincidir
+  con el formato de entrenamiento. El cliente usa la base limpia por defecto y el repo
+  comunitario es opt-in (`KITSUNE_MODEL_REPO`).
+- **Datos y evaluación reconfigurados**:
+  - `generar_seed_10k.py` añade `general_chat` (conversación, matemáticas, traducción,
+    Rust/Cargo, conocimiento general; responde sin herramientas), excluye `invalid_json` y
+    genera el seed **15k** (`seed_15k.jsonl` 10.500 + `base_curada_4500.jsonl` 4.500, ~30%
+    general) además del 10k actualizado.
+  - Mezcla semanal con **mínimo 25% general** (`PROPORCION_GENERAL_MIN=0.25`) y descarte de
+    tool_calls con JSON inválido; falla en claro si la mezcla queda tool-only.
+  - `eval_set.jsonl` tiene **136 tareas** (100 código + 36 generales; las generales solo puntúan
+    si responden texto sin tool calls) y `score_global = 0.75·coding + 0.25·general`.
+- **Entrenamiento manual 15k**: kernel seed privado con `KITSUNE_SEED_MODE=1`, 1 época, LoRA
+  16-bit, batch efectivo 16 (2×8), ~937 pasos; al terminar publica el modelo corregido y deja
+  activo el flywheel semanal autónomo con umbral `MIN_NUEVAS=1000` y el colchón general.
 
 ## 7. Privacidad
 

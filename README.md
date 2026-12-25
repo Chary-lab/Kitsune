@@ -178,13 +178,17 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   **Kitsune Power** (`crates/kitsune-desktop/src/ai/local_engine.rs`). Todo corre dentro del
   binario con **`llama.cpp` embebido** (`llama-cpp-2`) + GGUF: no se invocan `ollama`,
   `llama-server` ni ejecutables externos.
+- **Catálogo de herramientas (local)**: el motor local inyecta el catálogo de herramientas en el
+  prompt solo si está habilitado; sin herramientas activas no se añaden al sistema.
 - **Instalación silenciosa y autonomía de recursos**: al elegir Kitsune Power (o si se
   auto-activa sin API keys) descarga y carga el GGUF en segundo plano con progreso/ETA; si se
-  cambia a un modelo de API, el motor se apaga y libera RAM/VRAM. Primero intenta el repo
-  comunitario `recargarcod1/Kitsune-1.0-0.8B-GGUF`
-  (`Kitsune-1.0-0.8B-Q4_K_M.gguf`) y, si aún no está disponible o falla, cae a la base limpia
-  `unsloth/Qwen3.5-0.8B-GGUF` (`Qwen3.5-0.8B-Q4_K_M.gguf`, ~533 MB). Cachea en
-  `<state_dir>/models/` y comprueba la revisión `main` cada 6 h para auto-actualizarse.
+  cambia a un modelo de API, el motor se apaga y libera RAM/VRAM. Por defecto usa la **base
+  limpia** `unsloth/Qwen3.5-0.8B-GGUF` (`Qwen3.5-0.8B-Q4_K_M.gguf`, ~533 MB) como
+  `Kitsune 1.0.0-0.8B` sin ajustar. El repo comunitario
+  `recargarcod1/Kitsune-1.0-0.8B-GGUF` (`Kitsune-1.0-0.8B-Q4_K_M.gguf`) es **opt-in** con
+  `KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO` y, cuando se configura, se
+  auto-actualiza al cambiar la revisión `main`. Cachea en
+  `<state_dir>/models/` y comprueba la revisión `main` cada 6 h.
 - **GPU/CPU automático**: detecta NVIDIA (`C:\Windows\System32\nvcuda.dll` / `libcuda.so`) o
   Apple Metal; con el binario compilado con `--features gpu-cuda` (CUDA Toolkit + MSVC),
   `--features gpu-metal` (macOS) o `--features gpu-vulkan`, descarga capas a GPU; si falla o no
@@ -205,14 +209,20 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   Inspector se cancela) por JSONL NDJSON al Worker.
 - **Fábrica semanal** (`brain-pipeline/` + `.github/workflows/autotrain.yml`): Worker de
   Cloudflare (<60 líneas) → dataset privado de Hugging Face → `1_deduplicar.py` (SHA-256 +
-  similitud semántica >85% con `all-MiniLM-L6-v2`) → `2_entrenar.py` (70% nuevas + 30%
-  `data/base_curada.jsonl`, Unsloth desde `unsloth/Qwen3.5-0.8B`, LoRA 16-bit (recomendado para Qwen3.5, fallback 4-bit), 1 época, GGUF
-  `q4_k_m` (compatible con el motor embebido `llama.cpp`); evalúa antes/después con `evaluar.py`) → `3_publicar.py` al repo
-  público del modelo (`HF_MODEL_REPO`). La GPU la aporta Kaggle
+  similitud semántica >85% con `all-MiniLM-L6-v2`) → `2_entrenar.py` (70% nuevas + base curada
+  `base_curada_4500.jsonl`/`base_curada_3k.jsonl` con **mínimo 25% de ejemplos generales**
+  `PROPORCION_GENERAL_MIN=0.25` y tool_calls solo con JSON válido; Unsloth desde
+  `unsloth/Qwen3.5-0.8B`, LoRA 16-bit recomendado por Unsloth para Qwen3.5 (sin fallback a
+  4-bit), 1 época, GGUF `q4_k_m` (compatible con el motor embebido `llama.cpp`); evalúa
+  antes/después con `evaluar.py` sobre 100 tareas de código + 36 generales) → `3_publicar.py` al
+  repo público del modelo (`HF_MODEL_REPO`). Guía obligatoria de entrenamiento:
+  [`docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md`](docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md)
+  (`transformers` v5, packing automático, `MAX_LEN=2048`, una T4). La GPU la aporta Kaggle
   (`brain-pipeline/kaggle/kaggle_train.py`, T4 x2 + Unsloth) y el workflow semanal lo lanza
-  con `kaggle kernels push`; también se puede programar desde Kaggle. El seed inicial
-  (`seed_10k.jsonl` = 7.000 nuevas; `base_curada_3k.jsonl` = 3.000 base) se genera con
-  `brain-pipeline/scripts/generar_seed_10k.py` y se usa directamente en modo seed.
+  con `kaggle kernels push`; también se puede programar desde Kaggle. El seed manual
+  (`seed_15k.jsonl` = 10.500 nuevas + `base_curada_4500.jsonl` = 4.500 base, ~30% general; o
+  `seed_10k.jsonl` + `base_curada_3k.jsonl` para 10k) se genera con
+  `brain-pipeline/scripts/generar_seed_10k.py` y solo se usa con `KITSUNE_SEED_MODE=1`.
   **Umbral semanal**: solo entrena si el inbox produce ≥ **1.000 trayectorias nuevas únicas**
   (si no, conserva el inbox para acumular; `FORZAR_ENTRENAMIENTO=1` permite una mejora crítica).
   **Evolución acumulativa**: lo aceptado se archiva en `curated/` y cada semana se entrena con
@@ -224,26 +234,30 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   `flywheel_meta.json`, `version.json`, la model card y `state/version.json` del dataset.
   Configura tus cuentas y tokens (marcadores `TU_USUARIO`, secretos de Cloudflare/Kaggle/GitHub)
   según `brain-pipeline/README.md`; nada privado se guarda en el repo.
-- **Beta publicada (25/12/2026)**: entrenamiento con 10.000 trayectorias (7.000 nuevas + 3.000
-  base) ⇒ **`1.1.0`** en `Hugging Face` (`Kitsune-1.0-0.8B-Q4_K_M.gguf` 547 MB +
-  `mmproj` 205 MB). Evaluación 112 tareas: `score_global` `0.125 → 0.719` (+59,4 pts);
-  tool calls/JSON válido/primera herramienta/argumentos pasaron de 0 % a **100 %**; aviso de
-  regresión en preguntas generales (−16,7 pts) para equilibrar las próximas tandas. El cliente
-  `Kitsune Power` ya usa `llama.cpp` embebido con GGUF Q4_K_M, avisa y descarga nuevas versiones
-  en segundo plano, las instala en el siguiente turno sin reiniciar, y apaga el motor al cambiar
-  a un modelo de API.
+- **Reset a la base 1.0.0 (25/12/2026)**: la versión **`1.1.0` tool-only** (10.000 trayectorias
+  sin ejemplos generales; regresión de −16,7 pts en generales y herramientas disparadas por un
+  simple «hola») quedó **retirada**. El repo `recargarcod1/Kitsune-1.0-0.8B-GGUF` se reseteó a
+  la **base limpia `Qwen3.5-0.8B`** (`Kitsune 1.0.0-0.8B`, Q4_K_M + `mmproj`, `version.json`
+  1.0.0) y el harness (`local_engine.rs`) recuperó el comportamiento fiel al modelo: se
+  eliminaron el fast-path social, el bloqueo de herramientas por saludo, la instrucción
+  prioritaria y la reparación permisiva de JSON de tool calls. El modelo por defecto del cliente
+  es la base limpia; el repo comunitario vuelve a activarse con `KITSUNE_MODEL_REPO` cuando se
+  publique el reentrenamiento corregido. Datos y evaluación reconfigurados: familia
+  `general_chat`, sin `invalid_json`, mínimo 25% general, 136 tareas de evaluación (100 código +
+  36 generales) y seed manual de **15k** listo para el siguiente entrenamiento.
 - **Envío anónimo desactivado por defecto**: el cliente no manda ninguna trayectoria hasta que
   definas `KITSUNE_FLYWHEEL_ENDPOINT` (y opcionalmente `KITSUNE_FLYWHEEL_TOKEN`, o los incrustas
-  al compilar con esas variables de entorno). El motor local usa por defecto el GGUF comunitario
-  si está publicado y, si no, la base limpia de `unsloth/Qwen3.5-0.8B-GGUF`; `KITSUNE_MODEL_REPO`
-  y `KITSUNE_MODEL_FILE` permiten forzar otro origen.
+  al compilar con esas variables de entorno). Por defecto el motor local usa la base limpia
+  `unsloth/Qwen3.5-0.8B-GGUF`; `KITSUNE_MODEL_REPO` y `KITSUNE_MODEL_FILE` permiten forzar el
+  repo comunitario u otro origen.
 - **Subagentes con internet**: Explorer, General y Tester pueden usar `web_search` y
-  `web_fetch` (además de las herramientas locales). El Explorador tiene 6 pasos y
+  `web_fetch` (además de las herramientas locales), sin API key (DuckDuckGo/Bing). El
+  Explorador tiene 6 pasos y
   General/Tester 8, con más cuota de salida para páginas web y búsqueda web también en el
   modo determinista sin LLM.
-- **Entorno**: `KITSUNE_MODEL_REPO`, `KITSUNE_MODEL_FILE`, `KITSUNE_MODEL_REVISION`,
-  `KITSUNE_MODEL_CHECK_SECS` (auto-actualización cada 6 h por defecto; 0 = siempre),
-  `HF_TOKEN`, `KITSUNE_FLYWHEEL_ENDPOINT`, `KITSUNE_FLYWHEEL_TOKEN`,
+- **Entorno**: `KITSUNE_MODEL_REPO`, `KITSUNE_COMMUNITY_MODEL_REPO`, `KITSUNE_MODEL_FILE`,
+  `KITSUNE_MODEL_REVISION`, `KITSUNE_MODEL_CHECK_SECS` (auto-actualización cada 6 h por defecto;
+  0 = siempre), `HF_TOKEN`, `KITSUNE_FLYWHEEL_ENDPOINT`, `KITSUNE_FLYWHEEL_TOKEN`,
   `KITSUNE_FLYWHEEL_DELAY_SECS`, `KITSUNE_FLYWHEEL_DISABLED=1`.
 
 ---
@@ -556,7 +570,7 @@ Bindings globales registrados en `key_bindings()` (`app.rs`) y contexto del comp
 
 ## 6. Pruebas y verificación
 
-- Suite local (`cargo test -p kitsune-desktop`): **más de 210 tests** sin red — descubrimiento de
+- Suite local (`cargo test -p kitsune-desktop`): **más de 390 tests** sin red — descubrimiento de
   modelos por proveedor (parsing OpenAI/OpenRouter/Anthropic/models.dev, filtros de chat/gratis,
   endpoints OpenCode Zen/Go), perfiles de sub-agente (Rápido/Equilibrado/Inteligente),
   comportamiento del agente, compresión y artifacts, registry, parser SSE/Anthropic (UTF-8/CRLF

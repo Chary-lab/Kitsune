@@ -333,6 +333,7 @@ pub fn render(card: &ToolCardView, cx: &mut Context<AppView>) -> AnyElement {
         .line_height(px(18.))
         .font_family("Consolas")
         .text_color(theme::text());
+    let total_output_lines = body_text.lines().count();
     for line in body_text.lines().take(160) {
         output_col = output_col.child(div().min_w_0().whitespace_normal().overflow_hidden().child(
             if line.is_empty() {
@@ -341,6 +342,19 @@ pub fn render(card: &ToolCardView, cx: &mut Context<AppView>) -> AnyElement {
                 truncate_chars(line, 400)
             },
         ));
+    }
+    if total_output_lines > 160 {
+        output_col = output_col.child(
+            div()
+                .px(px(6.))
+                .py(px(2.))
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .child(format!(
+                    "… {} línea(s) de salida truncada · abre el Inspector para ver la salida completa",
+                    total_output_lines - 160
+                )),
+        );
     }
     body = body.child(output_col);
 

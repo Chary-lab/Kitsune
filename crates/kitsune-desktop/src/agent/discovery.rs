@@ -733,7 +733,7 @@ pub fn merge_provider_models(
 
 /// Elimina los modelos descubiertos de un proveedor (al desconectar su key) y
 /// restaura los modelos integrados de reserva para ese proveedor.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn clear_provider_models(
     models: &mut Vec<ModelSpec>,
     provider_label: &str,
