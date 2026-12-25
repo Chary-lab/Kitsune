@@ -156,12 +156,31 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
     from unsloth.chat_templates import train_on_responses_only
 
     print(f"[2/3] Cargando base limpia {args.modelo_base} (CUDA={torch.cuda.is_available()})…", flush=True)
-    model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=args.modelo_base,
-        max_seq_length=args.max_len,
-        dtype=None,
-        load_in_4bit=True,
-    )
+    # Unsloth recomienda LoRA en 16-bit (bf16/fp16) para Qwen3.5: el QLoRA 4-bit introduce
+    # diferencias de cuantización mayores de lo normal. QLORA=1 fuerza 4-bit; si 16-bit
+    # no está disponible en la GPU (p. ej. T4 sin bf16), se cae automáticamente a 4-bit.
+    usar_qlora = env("QLORA", "0") == "1"
+    cargado_16 = False
+    if not usar_qlora:
+        try:
+            model, tokenizer = FastLanguageModel.from_pretrained(
+                model_name=args.modelo_base,
+                max_seq_length=args.max_len,
+                dtype=None,
+                load_in_4bit=False,
+                load_in_16bit=True,
+            )
+            cargado_16 = True
+            print("[2/3] Base cargada en 16-bit (LoRA recomendado para Qwen3.5).", flush=True)
+        except Exception as exc:
+            print(f"[2/3] Aviso: carga 16-bit no disponible ({exc}); usando QLoRA 4-bit.", flush=True)
+    if not cargado_16:
+        model, tokenizer = FastLanguageModel.from_pretrained(
+            model_name=args.modelo_base,
+            max_seq_length=args.max_len,
+            dtype=None,
+            load_in_4bit=True,
+        )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
