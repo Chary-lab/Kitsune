@@ -5,8 +5,12 @@ Ejecuta el ciclo completo dentro de una sesión de Kaggle con Internet y GPU:
   2) deduplica los aportes nuevos del inbox — o, si el dataset ya contiene el
      seed curado (`seed_10k.jsonl` + `base_curada_3k.jsonl`), lo usa directamente
      sin pasar por el dedup del inbox,
-  3) entrena Kitsune 1.0 0.8B (70% nuevas + 30% base) y exporta GGUF,
+  3) entrena Kitsune 1.0.0-0.8B (70% nuevas + 30% base) y exporta GGUF,
   4) publica el GGUF en el repo de modelo y actualiza el estado del dataset.
+
+En modo semanal exige al menos `MIN_NUEVAS` (1000 por defecto) trayectorias nuevas únicas; si no
+las hay, conserva el inbox y no entrena. `FORZAR_ENTRENAMIENTO=1` permite una mejora crítica.
+El modo seed (`KITSUNE_SEED_MODE=1`) es solo para la beta manual de 10k.
 
 En modo seed evalúa la base antes y después del entrenamiento (`eval_set.jsonl`)
 y sube el reporte comparativo a `reports/eval_reporte_latest.json` del dataset.
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -107,7 +112,7 @@ def main() -> None:
     if raw.exists():
         shutil.rmtree(raw)
     log("Descargando scripts, dataset semilla y evaluación desde el dataset privado…")
-    patrones = ["base_curada.jsonl", "base_curada_3k.jsonl", "eval_set.jsonl", "state/**", "pipeline/**"]
+    patrones = ["base_curada.jsonl", "base_curada_3k.jsonl", "eval_set.jsonl", "state/**", "curated/**", "pipeline/**"]
     if SEED_MODE:
         patrones.append("seed_10k.jsonl")
     snapshot_download(
@@ -225,6 +230,52 @@ def main() -> None:
     else:
         if not seed_mode and aceptados < MIN_NUEVAS:
             log(f"Entrenamiento forzado (mejora crítica): {aceptados} trayectorias < mínimo {MIN_NUEVAS}.")
+        if not seed_mode:
+            # Replay acumulativo: comunidad = nuevas aceptadas + historial `curated/**`, con tope
+            # `MAX_COMUNIDAD` (7000 por defecto). Se priorizan las nuevas y se muestrea el historial
+            # de forma determinista para que el modelo evolucione sin olvidar lo aprendido.
+            max_com = int(os.environ.get("MAX_COMUNIDAD", "7000"))
+            nuevas_rows = []
+            with (work / "data" / "nuevas_unicas.jsonl").open(encoding="utf-8") as fh:
+                for line in fh:
+                    if line.strip():
+                        nuevas_rows.append(json.loads(line))
+            history = []
+            cur_dir = raw / "curated"
+            if cur_dir.is_dir():
+                for ruta in sorted(cur_dir.rglob("*.jsonl")):
+                    with ruta.open(encoding="utf-8") as fh:
+                        for line in fh:
+                            if line.strip():
+                                try:
+                                    obj = json.loads(line)
+                                except json.JSONDecodeError:
+                                    continue
+                                if isinstance(obj, dict) and isinstance(obj.get("messages"), list):
+                                    history.append(obj)
+            rng = random.Random(str(report.get("fecha", "replay")))
+            if len(nuevas_rows) >= max_com:
+                seleccion = rng.sample(nuevas_rows, max_com)
+            else:
+                vistos = {json.dumps(r.get("messages"), ensure_ascii=False, sort_keys=True) for r in nuevas_rows}
+                hist_unicos = []
+                for obj in history:
+                    clave = json.dumps(obj.get("messages"), ensure_ascii=False, sort_keys=True)
+                    if clave in vistos:
+                        continue
+                    vistos.add(clave)
+                    hist_unicos.append(obj)
+                rng.shuffle(hist_unicos)
+                seleccion = nuevas_rows + hist_unicos[: max(0, max_com - len(nuevas_rows))]
+            comunidad_path = work / "data" / "comunidad.jsonl"
+            with comunidad_path.open("w", encoding="utf-8", newline="\n") as fh:
+                for obj in seleccion:
+                    fh.write(json.dumps({"messages": obj["messages"]}, ensure_ascii=False) + "\n")
+            env["NUEVAS_PATH"] = str(comunidad_path)
+            log(
+                f"Replay acumulativo: {len(nuevas_rows)} nuevas + {max(0, len(seleccion) - len(nuevas_rows))} "
+                f"historial = {len(seleccion)} comunidad (tope {max_com})"
+            )
         log("Paso 2/3 · Entrenamiento Unsloth (1 época) + exportación GGUF")
         run([sys.executable, str(work / "scripts" / "2_entrenar.py")], env=env)
         info = json.loads((work / "data" / "entrenamiento.json").read_text(encoding="utf-8"))
@@ -244,10 +295,26 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             log(f"Aviso: no se pudo leer reporte_publicacion.json ({exc})")
 
+    api = HfApi(token=token)
+    if entrenado and not seed_mode:
+        try:
+            nuevas_file = work / "data" / "nuevas_unicas.jsonl"
+            if nuevas_file.is_file() and nuevas_file.stat().st_size > 0:
+                remoto = f"curated/{time.strftime('%Y-%m-%d')}_{int(time.time())}.jsonl"
+                api.upload_file(
+                    path_or_fileobj=str(nuevas_file),
+                    path_in_repo=remoto,
+                    repo_id=DATASET_REPO,
+                    repo_type="dataset",
+                    commit_message=f"flywheel: historial curado acumulativo ({remoto})",
+                )
+                log(f"Historial curado actualizado en {remoto}")
+        except Exception as exc:  # noqa: BLE001
+            log(f"Aviso: no se pudo archivar el historial curado ({exc})")
+
     eval_report = out_dir / "eval_reporte.json"
     if eval_report.is_file():
         try:
-            api = HfApi(token=token)
             api.upload_file(
                 path_or_fileobj=str(eval_report),
                 path_in_repo="reports/eval_reporte_latest.json",

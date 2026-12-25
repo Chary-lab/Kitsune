@@ -2668,8 +2668,18 @@ impl AppState {
                 if phase == LocalModelPhase::Ready
                     && previous.is_some_and(|p| p != LocalModelPhase::Ready)
                 {
+                    let label = crate::ai::local_engine::current_model_label();
+                    if let Some(model) = self
+                        .models
+                        .iter_mut()
+                        .find(|model| model.id == crate::agent::models::LOCAL_MODEL_ID)
+                    {
+                        model.display = label.clone();
+                    }
                     self.push_notice(
-                        "Kitsune Power listo: Kitsune 1.0 0.8B instalado y cargado. Ya puedes usarlo sin API key.",
+                        format!(
+                            "Kitsune Power listo: {label} instalado y cargado. Ya puedes usarlo sin API key."
+                        ),
                         false,
                     );
                     count_changed = true;
@@ -2677,7 +2687,7 @@ impl AppState {
                     && previous != Some(LocalModelPhase::Error)
                 {
                     let text = message
-                        .unwrap_or_else(|| "No se pudo instalar Kitsune 1.0 0.8B.".to_string());
+                        .unwrap_or_else(|| "No se pudo instalar Kitsune 1.0.0-0.8B.".to_string());
                     self.push_notice(format!("Kitsune Power: {text}"), true);
                     count_changed = true;
                 }

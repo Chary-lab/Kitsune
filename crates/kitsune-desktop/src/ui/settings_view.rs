@@ -700,7 +700,7 @@ fn preferences_rows(view: &AppView, cx: &mut Context<AppView>) -> Vec<AnyElement
     rows.push(setting_row(
         IconName::Sparkles,
         "Envío anónimo de mejoras",
-        "Modo Gratuito Comunitario (Kitsune Power · Kitsune 1.0 0.8B): comparte solo trayectorias verificadas con exit_code 0, sin rutas ni claves (se sanitizan antes de salir de tu PC). Si reviertes un archivo desde el Inspector, se cancela el envío pendiente.",
+        "Modo Gratuito Comunitario (Kitsune Power · Kitsune 1.0.0-0.8B): comparte solo trayectorias verificadas con exit_code 0, sin rutas ni claves (se sanitizan antes de salir de tu PC). Si reviertes un archivo desde el Inspector, se cancela el envío pendiente.",
         div()
             .flex()
             .flex_row()

@@ -125,21 +125,23 @@ tags:
   - qwen3.5
 ---
 
-# Kitsune 1.0 0.8B — GGUF · Kitsune Power (v{version})
+# Kitsune {version}-0.8B — GGUF · Kitsune Power
 
-**Kitsune 1.0 0.8B** es el modelo local gratuito de Kitsune, servido por el host embebido
-**Kitsune Power** (`mistralrs`). Lo genera el ciclo semanal del Data Flywheel. Se entrena siempre desde la base limpia `{meta.get("base_model", "unsloth/Qwen3.5-0.8B")}`
-con trayectorias verificadas y sanitizadas de la comunidad (70% nuevas únicas + 30% base curada).
+**Kitsune {version}-0.8B** es el modelo local gratuito de Kitsune, servido por el host embebido
+**Kitsune Power** (`llama.cpp` vía `llama-cpp-2`, sin ejecutables externos). Lo genera el ciclo
+semanal del Data Flywheel desde la base limpia `{meta.get("base_model", "unsloth/Qwen3.5-0.8B")}`
+con trayectorias verificadas y sanitizadas de la comunidad (70% nuevas + 30% base curada).
 
 - Archivo: `{archivo}`
-- Versión SemVer: `{version}` (anterior `{anterior}`; {motivo}){delta_linea}
+- Versión SemVer: `{version}` (base inicial `1.0.0`; anterior `{anterior}`; {motivo}){delta_linea}
 - Cuantización: `{meta.get("metodo_cuantizacion", "q4_k_m")}`
 - Fecha UTC: `{meta.get("fecha_utc", ahora_utc())}`
 - Trayectorias: {meta.get("n_total", "?")} ({meta.get("n_nuevas", "?")} nuevas + {meta.get("n_base", "?")} base)
 - SHA-256: `{meta.get("sha256", "?")}`
 
-Los clientes Kitsune apuntan al repo con `KITSUNE_MODEL_REPO` y descargan automáticamente
-la última revisión al cambiar el hash de `main`. El detalle de versión está en
+Los clientes Kitsune usan por defecto este repo comunitario y descargan automáticamente la última
+revisión de `main` cuando cambia, sin reiniciar la app: se avisa de la nueva versión, se descarga
+en segundo plano y se instala en el siguiente turno. El detalle de versión está en
 `flywheel_meta.json` y `version.json`.
 """
 

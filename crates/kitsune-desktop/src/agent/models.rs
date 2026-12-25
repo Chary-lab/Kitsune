@@ -15,10 +15,10 @@ pub enum ProviderKind {
 }
 
 /// Identificador estable del modelo local gratuito (compartido con el motor).
-pub const LOCAL_MODEL_ID: &str = "kitsune-1.0-0.8b";
+pub const LOCAL_MODEL_ID: &str = "kitsune-1.0.0-0.8b";
 /// Etiqueta visible del modelo local gratuito (marca propia de Kitsune).
-pub const LOCAL_MODEL_DISPLAY: &str = "Kitsune 1.0 0.8B";
-/// Host local gratuito (motor embebido) que sirve al modelo Kitsune 1.0 0.8B.
+pub const LOCAL_MODEL_DISPLAY: &str = "Kitsune 1.0.0-0.8B";
+/// Host local gratuito (motor embebido) que sirve al modelo Kitsune 1.0.0-0.8B.
 pub const LOCAL_PROVIDER_LABEL: &str = "Kitsune Power";
 /// Clave virtual del proveedor local para listas de desactivados.
 pub const LOCAL_KEY_ENV: &str = "KITSUNE_LOCAL_FREE";
@@ -905,7 +905,7 @@ mod tests {
             .find(|m| m.id == LOCAL_MODEL_ID)
             .expect("modelo local gratuito en el catálogo");
         assert!(local.is_local());
-        assert_eq!(local.display, "Kitsune 1.0 0.8B");
+        assert_eq!(local.display, "Kitsune 1.0.0-0.8B");
         assert_eq!(local.provider_label, "Kitsune Power");
         assert!(!local.has_key());
         // Resuelve sin API key ni endpoint y se enruta al motor nativo.

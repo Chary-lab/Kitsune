@@ -45,7 +45,7 @@ def descargar_aporte(repo: str, token: str, destino: Path) -> None:
             repo_type="dataset",
             local_dir=str(destino),
             token=token or None,
-            allow_patterns=["inbox/**", "state/**"],
+            allow_patterns=["inbox/**", "state/**", "curated/**"],
         )
     except HfHubHTTPError as exc:
         estado = getattr(getattr(exc, "response", None), "status_code", None)
@@ -112,6 +112,21 @@ def main() -> None:
     # Estado previo (autoritativo en el dataset remoto; nunca el estado local de una corrida fallida).
     vistos_previos = set(cargar_json(raw / "state" / "vistos.json", {}).get("hashes", []))
     tareas_previas = tareas_de_state(raw)[-max_ref:]
+    # Replay acumulativo: todo lo aceptado en semanas anteriores vive en `curated/**` y cuenta
+    # como visto/referencia para deduplicar y para que el modelo no olvide lo aprendido.
+    curated_textos = []
+    curated_dir = raw / "curated"
+    if curated_dir.is_dir():
+        for ruta in sorted(curated_dir.rglob("*.jsonl")):
+            for obj in leer_jsonl(ruta):
+                tr = trayectoria_valida(obj)
+                if tr:
+                    vistos_previos.add(sha256_texto(canonico(tr)))
+                    tarea = texto_tarea(tr["messages"])
+                    if tarea:
+                        curated_textos.append(tarea)
+    if curated_textos:
+        tareas_previas = (tareas_previas + curated_textos)[-max_ref:]
     base_textos = textos_base(base_curada)
     base_hashes = set()
     for obj in leer_jsonl(base_curada):
@@ -179,6 +194,7 @@ def main() -> None:
         "descartados_invalidos": invalidos,
         "aceptados": len(aceptados),
         "referencias_semanticas": len(referencias) if not args.sin_semantica else 0,
+        "referencias_curated": len(curated_textos),
         "umbral_semantico": umbral,
         "modelo_embeddings": None if args.sin_semantica else modelo_id,
     }

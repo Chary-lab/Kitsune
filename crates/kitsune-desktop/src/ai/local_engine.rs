@@ -1,10 +1,10 @@
-//! Motor LLM local gratuito ("Modo Gratuito Comunitario"): modelo **Kitsune 1.0 0.8B**
+//! Motor LLM local gratuito ("Modo Gratuito Comunitario"): modelo **Kitsune 1.0.0-0.8B**
 //! servido por el host embebido **Kitsune Power** (`llama.cpp` vía `llama-cpp-2` + GGUF).
 //!
 //! - Todo corre compilado dentro del binario (sin `ollama`, `llama-server` ni binarios externos).
 //! - La primera vez descarga la base limpia `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde Hugging
 //!   Face con progreso hacia la UI (`LocalProgress`) y la cachea en `<state_dir>/models/` bajo la
-//!   identidad Kitsune 1.0 0.8B. Si se configura el repo comunitario del Flywheel
+//!   identidad Kitsune 1.0.0-0.8B. Si se configura el repo comunitario del Flywheel
 //!   (`KITSUNE_MODEL_REPO`), descarga `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza al cambiar
 //!   la revisión `main`.
 //! - GPU/CPU automático: si el binario se compiló con `--features gpu-cuda` / `gpu-metal` y se
@@ -39,7 +39,7 @@ use crate::agent::events::LocalModelPhase;
 pub const BASE_MODEL_REPO: &str = "unsloth/Qwen3.5-0.8B-GGUF";
 /// Archivo GGUF base (~533 MB) con cuantización K estándar.
 pub const BASE_MODEL_FILE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
-/// Nombre del GGUF comunitario (Kitsune 1.0 0.8B) publicado por el Data Flywheel.
+/// Nombre del GGUF comunitario (Kitsune 1.0.0-0.8B) publicado por el Data Flywheel.
 pub const KITSUNE_MODEL_FILE: &str = "Kitsune-1.0-0.8B-Q4_K_M.gguf";
 /// Repo comunitario por defecto para Kitsune Power (auto-actualización sin configuración).
 pub const DEFAULT_COMMUNITY_MODEL_REPO: &str = "recargarcod1/Kitsune-1.0-0.8B-GGUF";
@@ -63,9 +63,11 @@ const CLOSE_THINK: &str = concat!("</", "think", ">");
 
 static ENGINE: OnceLock<tokio::sync::Mutex<Option<LoadedEngine>>> = OnceLock::new();
 static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
+static PREPARE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static BRAKE_COUNT: AtomicU64 = AtomicU64::new(0);
 static WARM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static DEVICE_LABEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static CURRENT_VERSION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 struct LoadedEngine {
     key: String,
@@ -74,6 +76,10 @@ struct LoadedEngine {
     source_sig: String,
     /// Última vez que se consultó la revisión en Hugging Face (auto-actualización del GGUF).
     checked_at: Instant,
+    /// Versión SemVer del GGUF cargado (p. ej. 1.0.0 o 1.1.0).
+    version: String,
+    /// Hay una revisión nueva ya descargada en caché, lista para instalarse en el próximo turno.
+    update_ready: bool,
 }
 
 /// Progreso del motor local hacia la UI (descarga, carga y listo).
@@ -144,12 +150,30 @@ impl ModelSource {
 struct PreparedModel {
     key: String,
     model_path: PathBuf,
+    version: String,
 }
 
 fn set_device_label(label: Option<&str>) {
     if let Ok(mut guard) = DEVICE_LABEL.lock() {
         *guard = label.map(str::to_string);
     }
+}
+
+fn set_current_version(version: &str) {
+    if let Ok(mut guard) = CURRENT_VERSION.lock() {
+        *guard = Some(version.to_string());
+    }
+}
+
+/// Etiqueta visible del modelo local con su SemVer actual (`Kitsune 1.0.0-0.8B`,
+/// `Kitsune 1.1.0-0.8B`, ?).
+pub fn current_model_label() -> String {
+    let version = CURRENT_VERSION
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_else(|| "1.0.0".to_string());
+    format!("Kitsune {version}-0.8B")
 }
 
 fn device_label() -> String {
@@ -292,7 +316,36 @@ async fn resolve_revision(
         })
 }
 
+/// Busca un GGUF ya descargado para usar sin red (prefiere la revisión anotada).
+fn gguf_en_cache(dir: &std::path::Path, file: &str, cached_rev: Option<&str>) -> Option<(PathBuf, String)> {
+    if let Some(rev) = cached_rev {
+        let candidate = dir.join(format!("{rev}__{file}"));
+        if candidate.is_file() {
+            return Some((candidate, rev.to_string()));
+        }
+    }
+    let legacy = dir.join(file);
+    if legacy.is_file() {
+        let rev = cached_rev.unwrap_or("cache").to_string();
+        return Some((legacy, rev));
+    }
+    let suffix = format!("__{file}");
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rev) = name.strip_suffix(&suffix)
+            && entry.path().is_file()
+            && !rev.is_empty()
+        {
+            return Some((entry.path(), rev.to_string()));
+        }
+    }
+    None
+}
+
 /// Asegura el GGUF en caché local, descargándolo con progreso si hace falta.
+/// Cada revisión se guarda en un archivo propio (`<rev>__<archivo>`) para poder descargar
+/// una actualización en segundo plano sin tocar el GGUF que está cargado en memoria.
 async fn prepare_model(
     source: &ModelSource,
     cancel: &CancelFlag,
@@ -302,7 +355,7 @@ async fn prepare_model(
         phase: LocalModelPhase::Checking,
         bytes: 0,
         total: 0,
-        message: Some("Kitsune Power · comprobando Kitsune 1.0 0.8B…".to_string()),
+        message: Some("Kitsune Power · comprobando Kitsune 1.0.0-0.8B…".to_string()),
     });
     let token = env_nonempty("HF_TOKEN");
     let client = reqwest::Client::builder()
@@ -316,48 +369,51 @@ async fn prepare_model(
         .join(source.repo.replace(['/', '\\'], "__"));
     std::fs::create_dir_all(&dir)
         .map_err(|err| LlmError::Config(format!("no se pudo crear '{}': {err}", dir.display())))?;
-    let target = dir.join(&source.file);
     let revision_path = dir.join("revision.txt");
-    let model_path = target.clone();
-
-    let local_prepared = |key: String| PreparedModel {
-        key,
-        model_path: model_path.clone(),
-    };
+    let cached_revision = std::fs::read_to_string(&revision_path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
 
     let revision = match resolve_revision(&client, source, token.as_deref()).await {
         Ok(revision) => revision,
         Err(err) => {
-            if target.is_file() {
+            if let Some((path, cached)) = gguf_en_cache(&dir, &source.file, cached_revision.as_deref()) {
                 // Sin red pero con el modelo ya descargado: se usa la caché tal cual.
-                let cached = std::fs::read_to_string(&revision_path)
-                    .map(|text| text.trim().to_string())
-                    .ok()
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| "cache".to_string());
+                let bytes = path.metadata().map(|meta| meta.len()).unwrap_or(0);
                 on_progress(LocalProgress {
                     phase: LocalModelPhase::Checking,
-                    bytes: target.metadata().map(|m| m.len()).unwrap_or(0),
-                    total: target.metadata().map(|m| m.len()).unwrap_or(0),
-                    message: Some("Sin conexión: usando Kitsune 1.0 0.8B en caché.".to_string()),
+                    bytes,
+                    total: bytes,
+                    message: Some("Sin conexión: usando Kitsune 1.0.0-0.8B en caché.".to_string()),
                 });
-                return Ok(local_prepared(format!(
-                    "{}@{}:{}",
-                    source.repo, cached, source.file
-                )));
+                let version = std::fs::read_to_string(dir.join("version.txt"))
+                    .ok()
+                    .map(|text| text.trim().to_string())
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| "1.0.0".to_string());
+                return Ok(PreparedModel {
+                    key: format!("{}@{}:{}", source.repo, cached, source.file),
+                    model_path: path,
+                    version,
+                });
             }
             return Err(err);
         }
     };
 
-    let cached_revision = std::fs::read_to_string(&revision_path)
-        .ok()
-        .map(|text| text.trim().to_string());
-    if target.is_file() && cached_revision.as_deref() == Some(revision.as_str()) {
-        return Ok(local_prepared(format!(
-            "{}@{}:{}",
-            source.repo, revision, source.file
-        )));
+    let target = dir.join(format!("{revision}__{}", source.file));
+    let key = format!("{}@{}:{}", source.repo, revision, source.file);
+    let version = fetch_version(&client, source, &revision, token.as_deref())
+        .await
+        .unwrap_or_else(|| "1.0.0".to_string());
+    let _ = std::fs::write(dir.join("version.txt"), &version);
+    if target.is_file() {
+        return Ok(PreparedModel {
+            key,
+            model_path: target,
+            version,
+        });
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -392,12 +448,12 @@ async fn prepare_model(
             bytes: 0,
             total,
             message: Some(format!(
-                "Kitsune Power · descargando Kitsune 1.0 0.8B ({:.0} MB)",
+                "Kitsune Power · descargando Kitsune 1.0.0-0.8B ({:.0} MB)",
                 total as f64 / 1_048_576.0
             )),
         });
     }
-    let part = dir.join(format!("{}.part", source.file));
+    let part = dir.join(format!("{revision}__{}.part", source.file));
     let mut file = tokio::fs::File::create(&part)
         .await
         .map_err(|err| LlmError::Config(format!("no se pudo crear '{}': {err}", part.display())))?;
@@ -450,7 +506,7 @@ async fn prepare_model(
                 bytes: downloaded,
                 total,
                 message: Some(format!(
-                    "Kitsune Power · descargando Kitsune 1.0 0.8B{percent}…"
+                    "Kitsune Power · descargando Kitsune 1.0.0-0.8B{percent}…"
                 )),
             });
         }
@@ -483,12 +539,13 @@ async fn prepare_model(
         phase: LocalModelPhase::Downloading,
         bytes: downloaded,
         total: total.max(downloaded),
-        message: Some("Kitsune 1.0 0.8B descargado; cargando en Kitsune Power…".to_string()),
+        message: Some("Kitsune 1.0.0-0.8B descargado; cargando en Kitsune Power…".to_string()),
     });
-    Ok(local_prepared(format!(
-        "{}@{}:{}",
-        source.repo, revision, source.file
-    )))
+    Ok(PreparedModel {
+        key,
+        model_path: target,
+        version,
+    })
 }
 
 /// Carga el GGUF en `llama.cpp`, descargando capas a GPU si `use_gpu` está activo.
@@ -520,9 +577,9 @@ async fn build_engine(
 ) -> Result<(LlamaModel, bool), LlmError> {
     let use_gpu = gpu_enabled();
     let loading_msg = if use_gpu {
-        "Kitsune Power · cargando Kitsune 1.0 0.8B (GPU)…"
+        "Kitsune Power · cargando Kitsune 1.0.0-0.8B (GPU)…"
     } else {
-        "Kitsune Power · cargando Kitsune 1.0 0.8B (CPU multihilo)…"
+        "Kitsune Power · cargando Kitsune 1.0.0-0.8B (CPU multihilo)…"
     };
     on_progress(LocalProgress {
         phase: LocalModelPhase::Loading,
@@ -552,7 +609,7 @@ async fn build_engine(
         Err(err) => {
             errors.push(format!("CPU: {err}"));
             Err(LlmError::Network(format!(
-                "no se pudo cargar Kitsune 1.0 0.8B en Kitsune Power: {}",
+                "no se pudo cargar Kitsune 1.0.0-0.8B en Kitsune Power: {}",
                 errors.join(" | ")
             )))
         }
@@ -574,37 +631,47 @@ async fn ensure_model(
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(6 * 3600);
     if let Some(loaded) = guard.as_ref()
+        && !loaded.update_ready
         && (loaded.source_sig == source_sig || loaded.source_sig == fallback_sig)
         && (check_secs == 0 || loaded.checked_at.elapsed().as_secs() < check_secs)
     {
         return Ok(loaded.model.clone());
     }
     let mut effective_sig = source_sig.clone();
-    let prepared = match prepare_model(&source, cancel, on_progress).await {
-        Ok(prepared) => prepared,
-        Err(err) if !matches!(err, LlmError::Cancelled) && source.repo != BASE_MODEL_REPO => {
-            // Red de seguridad: si el repo comunitario aún no tiene GGUF o falla, se usa la base
-            // limpia 1.0.0 y se reintenta el comunitario tras el TTL.
-            effective_sig = fallback_sig.clone();
-            let base = ModelSource {
-                repo: BASE_MODEL_REPO.to_string(),
-                file: BASE_MODEL_FILE.to_string(),
-            };
-            prepare_model(&base, cancel, on_progress).await?
+    let prepared = {
+        let prepare_lock = PREPARE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
+        let _prepare_guard = prepare_lock.lock().await;
+        match prepare_model(&source, cancel, on_progress).await {
+            Ok(prepared) => prepared,
+            Err(err) if !matches!(err, LlmError::Cancelled) && source.repo != BASE_MODEL_REPO => {
+                // Red de seguridad: si el repo comunitario aún no tiene GGUF o falla, se usa la base
+                // limpia 1.0.0 y se reintenta el comunitario tras el TTL.
+                effective_sig = fallback_sig.clone();
+                let base = ModelSource {
+                    repo: BASE_MODEL_REPO.to_string(),
+                    file: BASE_MODEL_FILE.to_string(),
+                };
+                prepare_model(&base, cancel, on_progress).await?
+            }
+            Err(err) => return Err(err),
         }
-        Err(err) => return Err(err),
     };
     if let Some(loaded) = guard.as_ref()
         && loaded.key == prepared.key
     {
         let model = loaded.model.clone();
+        set_current_version(&prepared.version);
+        if let Some(loaded) = guard.as_mut() {
+            loaded.version = prepared.version.clone();
+        }
         loaded_refresh(&mut guard, &effective_sig);
         on_progress(LocalProgress {
             phase: LocalModelPhase::Ready,
             bytes: 0,
             total: 0,
             message: Some(format!(
-                "Kitsune Power listo · Kitsune 1.0 0.8B ({})",
+                "Kitsune Power listo · {} ({})",
+                current_model_label(),
                 device_label()
             )),
         });
@@ -616,18 +683,22 @@ async fn ensure_model(
     let (model, used_gpu) = build_engine(&prepared, on_progress).await?;
     let model = Arc::new(model);
     set_device_label(Some(if used_gpu { "GPU" } else { "CPU multihilo" }));
+    set_current_version(&prepared.version);
     *guard = Some(LoadedEngine {
         key: prepared.key.clone(),
         model: model.clone(),
         source_sig: effective_sig,
         checked_at: Instant::now(),
+        version: prepared.version.clone(),
+        update_ready: false,
     });
     on_progress(LocalProgress {
         phase: LocalModelPhase::Ready,
         bytes: 0,
         total: 0,
         message: Some(format!(
-            "Kitsune Power listo · Kitsune 1.0 0.8B ({})",
+            "Kitsune Power listo · {} ({})",
+            current_model_label(),
             device_label()
         )),
     });
@@ -650,6 +721,97 @@ pub async fn unload() {
             set_device_label(None);
         }
     }
+}
+
+/// Informaci?n de una actualizaci?n descargada en segundo plano.
+#[derive(Clone, Debug)]
+pub struct UpdateInfo {
+    pub version: String,
+}
+
+async fn fetch_version(
+    client: &reqwest::Client,
+    source: &ModelSource,
+    revision: &str,
+    token: Option<&str>,
+) -> Option<String> {
+    let url = format!(
+        "https://huggingface.co/{}/resolve/{}/version.json",
+        source.repo, revision
+    );
+    let mut request = client
+        .get(&url)
+        .timeout(Duration::from_secs(15))
+        .header(reqwest::header::USER_AGENT, "Kitsune/0.1 (local engine)");
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body: Value = response.json().await.ok()?;
+    body.get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// Comprueba si hay una revisi?n nueva de Kitsune Power y la descarga en segundo plano sin
+/// tocar el GGUF cargado. El siguiente turno local la instalar? autom?ticamente.
+pub async fn prefetch_update_if_any() -> Result<Option<UpdateInfo>, LlmError> {
+    let Some(cell) = ENGINE.get() else {
+        return Ok(None);
+    };
+    let (loaded_key, loaded_sig) = {
+        let guard = cell.lock().await;
+        let Some(loaded) = guard.as_ref() else {
+            return Ok(None);
+        };
+        if loaded.update_ready {
+            return Ok(None);
+        }
+        (loaded.key.clone(), loaded.source_sig.clone())
+    };
+    let source = ModelSource::from_env();
+    let expected_sig = format!("{}:{}", source.repo, source.file);
+    if loaded_sig != expected_sig && loaded_sig != format!("{expected_sig}|fallback-base") {
+        return Ok(None);
+    }
+    let token = env_nonempty("HF_TOKEN");
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent("Kitsune/0.1 (local engine)")
+        .build()
+        .map_err(|err| LlmError::Config(format!("cliente HTTP local: {err}")))?;
+    let revision = resolve_revision(&client, &source, token.as_deref()).await?;
+    let target_key = format!("{}@{}:{}", source.repo, revision, source.file);
+    if target_key == loaded_key {
+        return Ok(None);
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let prepared = {
+        let prepare_lock = PREPARE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
+        let _prepare_guard = prepare_lock.lock().await;
+        let mut no_progress = |_progress: LocalProgress| {};
+        prepare_model(&source, &cancel, &mut no_progress).await?
+    };
+    if prepared.key == loaded_key {
+        return Ok(None);
+    }
+    let version = fetch_version(&client, &source, &revision, token.as_deref())
+        .await
+        .unwrap_or_else(|| revision.chars().take(8).collect());
+    let mut guard = cell.lock().await;
+    if let Some(loaded) = guard.as_mut()
+        && loaded.key == loaded_key
+    {
+        loaded.update_ready = true;
+        let _ = revision;
+        return Ok(Some(UpdateInfo { version }));
+    }
+    Ok(None)
 }
 
 /// Construye el prompt ChatML de Qwen3.5 con pensamiento activado a partir de la petición
@@ -951,7 +1113,7 @@ where
     Ok(outcome)
 }
 
-/// Instalación silenciosa de Kitsune 1.0 0.8B en Kitsune Power: descarga el GGUF con
+/// Instalación silenciosa de Kitsune 1.0.0-0.8B en Kitsune Power: descarga el GGUF con
 /// progreso y lo carga en memoria, de forma idempotente y serializada. Se lanza al elegir
 /// el modelo local (también si se omitió la guía o si hay una API configurada).
 pub async fn warm_up(on_progress: &mut (dyn FnMut(LocalProgress) + Send)) -> Result<(), LlmError> {
@@ -967,7 +1129,8 @@ pub async fn warm_up(on_progress: &mut (dyn FnMut(LocalProgress) + Send)) -> Res
                 bytes: 0,
                 total: 0,
                 message: Some(format!(
-                    "Kitsune Power listo · Kitsune 1.0 0.8B ({})",
+                    "Kitsune Power listo · {} ({})",
+                    current_model_label(),
                     device_label()
                 )),
             });
@@ -1183,6 +1346,103 @@ impl ThinkFilter {
 const TOOL_OPEN: &str = concat!("<", "tool_call", ">");
 const TOOL_CLOSE: &str = concat!("</", "tool_call", ">");
 
+/// Repara JSON de tool_call con escapes defectuosos típicos de modelos pequeños
+/// (por ejemplo rutas de Windows con `\` sin duplicar dentro de un string JSON).
+fn reparar_json_tool(body: &str) -> Option<Value> {
+    let body = body.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(body) {
+        return Some(value);
+    }
+    let mut out = String::with_capacity(body.len() + 16);
+    let mut chars = body.chars().peekable();
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if !in_string {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = false;
+                out.push(ch);
+            }
+            '\\' => match chars.peek().copied() {
+                Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') => {
+                    out.push('\\');
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                Some(_) => out.push_str("\\\\"),
+                None => out.push_str("\\\\"),
+            },
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    // Cierra cadenas/objetos/corchetes que el modelo dejó abiertos y descarta
+    // caracteres basura fuera de cadenas (backticks, markdown suelto, etc.) antes
+    // de emitir `</tool_call>` (p. ej. `{"name": ..., "arguments": {"command": "..."}`).
+    let mut limpio = String::with_capacity(out.len() + 8);
+    let mut abiertos: Vec<char> = Vec::new();
+    let mut en_cadena = false;
+    let mut escapado = false;
+    for ch in out.chars() {
+        if en_cadena {
+            limpio.push(ch);
+            if escapado {
+                escapado = false;
+            } else if ch == '\\' {
+                escapado = true;
+            } else if ch == '"' {
+                en_cadena = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                en_cadena = true;
+                limpio.push(ch);
+            }
+            '{' | '[' => {
+                abiertos.push(ch);
+                limpio.push(ch);
+            }
+            '}' => {
+                if abiertos.last() == Some(&'{') {
+                    abiertos.pop();
+                }
+                limpio.push(ch);
+            }
+            ']' => {
+                if abiertos.last() == Some(&'[') {
+                    abiertos.pop();
+                }
+                limpio.push(ch);
+            }
+            ':' | ',' | '-' | '+' | '.' => limpio.push(ch),
+            c if c.is_whitespace() || c.is_ascii_alphanumeric() => limpio.push(c),
+            _ => {}
+        }
+    }
+    if en_cadena {
+        if escapado {
+            limpio.pop();
+        }
+        limpio.push('"');
+    }
+    for abierto in abiertos.iter().rev() {
+        limpio.push(if *abierto == '{' { '}' } else { ']' });
+    }
+    serde_json::from_str::<Value>(&limpio).ok()
+}
+
 /// Red de seguridad: si el modelo emite llamadas como texto
 /// `<tool_call>{"name": "...", "arguments": {...}}</tool_call>` y mistralrs no las
 /// convierte en `tool_calls` estructurados, se transforman en `StreamEvent::ToolCallDelta`.
@@ -1220,7 +1480,7 @@ impl ToolTagExtractor {
                         .trim()
                         .to_string();
                     let end = after_open + rel_close + TOOL_CLOSE.len();
-                    let parsed = serde_json::from_str::<Value>(&body).ok();
+                    let parsed = reparar_json_tool(&body);
                     let name = parsed
                         .as_ref()
                         .and_then(|value| value.get("name"))
@@ -1415,6 +1675,37 @@ mod tests {
         assert_eq!(name.as_deref(), Some("read_file"));
         let parsed: Value = serde_json::from_str(&args).unwrap();
         assert_eq!(parsed["path"], "a.rs");
+    }
+
+    #[test]
+    fn extractor_repara_tool_call_con_llaves_faltantes_y_rutas_windows() {
+        // Casos reales de Kitsune 1.1.0: JSON sin llaves de cierre y/o con basura
+        // (backtick) antes de `</tool_call>` y rutas de Windows sin escapar.
+        let casos = [
+            "<tool_call>{\"name\": \"exec_shell\", \"arguments\": {\"command\": \"powershell -NoBatchLine -Command \\\"if (Select-String -Path C:\\Users\\Obber\\.kitsune -Pattern \\\"kill\\\" -Quiet) { 'ok' } else { exit 1 }\\\"\"</tool_call>",
+            "<tool_call>{\"name\": \"exec_shell\", \"arguments\": {\"command\": \"powershell -NoBatchMode -Command \\\"if (Select-String -Path c:\\\\Users\\\\Obber\\\\Kitsune -Pattern 'hellos' -Quiet) { 'ok' } else { exit 1 }\"`</tool_call>",
+        ];
+        for crudo in casos {
+            let mut extractor = ToolTagExtractor::default();
+            let mut eventos = Vec::new();
+            let mut emit = |ev: StreamEvent| eventos.push(ev);
+            extractor.push_text(crudo, &mut emit);
+            extractor.finish(&mut emit);
+            assert!(!textos(&eventos).contains("tool_call"));
+            let delta = eventos.iter().find_map(|ev| match ev {
+                StreamEvent::ToolCallDelta {
+                    name,
+                    arguments_delta,
+                    ..
+                } => Some((name.clone(), arguments_delta.clone())),
+                _ => None,
+            });
+            let (name, args) = delta.expect("delta de herramienta reparado");
+            assert_eq!(name.as_deref(), Some("exec_shell"));
+            let parsed: Value = serde_json::from_str(&args).unwrap();
+            assert!(parsed["command"].as_str().unwrap().len() > 20);
+            assert!(!args.contains('`'));
+        }
     }
 
     #[test]

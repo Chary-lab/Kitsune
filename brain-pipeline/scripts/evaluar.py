@@ -21,6 +21,8 @@ from pathlib import Path
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 THINK_RE = re.compile(r"<(?:think|thinking)>(.*?)</(?:think|thinking)>", re.S)
+OPEN_THINK = "<think>"
+CLOSE_THINK = "</think>"
 
 TOOLS_VALIDAS = {
     "blood_map",
@@ -90,7 +92,12 @@ def _think_chars(texto: str) -> tuple[bool, int]:
     bloques = THINK_RE.findall(texto)
     if bloques:
         return True, sum(len(b) for b in bloques)
-    for apertura in ("<think>", "<thinking>"):
+    # Qwen3.5: la plantilla con enable_thinking=True ya deja abierto OPEN_THINK en el prompt,
+    # así que la salida generada solo trae el razonamiento + la etiqueta de cierre.
+    if CLOSE_THINK in texto and OPEN_THINK not in texto:
+        antes = texto.split(CLOSE_THINK, 1)[0]
+        return True, len(antes.strip())
+    for apertura in (OPEN_THINK, "<thinking>"):
         if apertura in texto:
             # Bloque abierto sin cerrar: cuenta lo que hay tras la apertura.
             return True, len(texto.split(apertura, 1)[1])

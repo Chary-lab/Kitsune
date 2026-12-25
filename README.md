@@ -171,10 +171,10 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
 
 ---
 
-## 2.1 Modo Gratuito Comunitario: Kitsune Power · Kitsune 1.0 0.8B + Data Flywheel
+## 2.1 Modo Gratuito Comunitario: Kitsune Power · Kitsune 1.0.0-0.8B + Data Flywheel
 
 - **Cero configuración**: si no hay ninguna API key configurada, Kitsune selecciona solo
-  **Kitsune 1.0 0.8B** (id `kitsune-1.0-0.8b`), servido por el host local embebido
+  **Kitsune 1.0.0-0.8B** (id `kitsune-1.0.0-0.8b`), servido por el host local embebido
   **Kitsune Power** (`crates/kitsune-desktop/src/ai/local_engine.rs`). Todo corre dentro del
   binario con **`llama.cpp` embebido** (`llama-cpp-2`) + GGUF: no se invocan `ollama`,
   `llama-server` ni ejecutables externos.
@@ -215,12 +215,23 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   `brain-pipeline/scripts/generar_seed_10k.py` y se usa directamente en modo seed.
   **Umbral semanal**: solo entrena si el inbox produce ≥ **1.000 trayectorias nuevas únicas**
   (si no, conserva el inbox para acumular; `FORZAR_ENTRENAMIENTO=1` permite una mejora crítica).
+  **Evolución acumulativa**: lo aceptado se archiva en `curated/` y cada semana se entrena con
+  replay (nuevas + historial hasta 7000 comunidad + 30 % base 3k) desde la base limpia, para
+  evolucionar sin olvidar lo aprendido; `curated/seed_10k.jsonl` es la base histórica del `1.1.0`.
   **Versionado SemVer**: la base es `1.0.0`; cada entrenamiento publicado sube **MINOR**
   (`x.y.0`) si `score_global` mejora ≥5 pts, **PATCH** (`x.y.z`) si la mejora es menor, y
   **MAJOR** solo para cambios incompatibles (`MODEL_VERSION_BUMP=major`). La versión queda en
   `flywheel_meta.json`, `version.json`, la model card y `state/version.json` del dataset.
   Configura tus cuentas y tokens (marcadores `TU_USUARIO`, secretos de Cloudflare/Kaggle/GitHub)
   según `brain-pipeline/README.md`; nada privado se guarda en el repo.
+- **Beta publicada (25/12/2026)**: entrenamiento con 10.000 trayectorias (7.000 nuevas + 3.000
+  base) ⇒ **`1.1.0`** en `Hugging Face` (`Kitsune-1.0-0.8B-Q4_K_M.gguf` 547 MB +
+  `mmproj` 205 MB). Evaluación 112 tareas: `score_global` `0.125 → 0.719` (+59,4 pts);
+  tool calls/JSON válido/primera herramienta/argumentos pasaron de 0 % a **100 %**; aviso de
+  regresión en preguntas generales (−16,7 pts) para equilibrar las próximas tandas. El cliente
+  `Kitsune Power` ya usa `llama.cpp` embebido con GGUF Q4_K_M, avisa y descarga nuevas versiones
+  en segundo plano, las instala en el siguiente turno sin reiniciar, y apaga el motor al cambiar
+  a un modelo de API.
 - **Envío anónimo desactivado por defecto**: el cliente no manda ninguna trayectoria hasta que
   definas `KITSUNE_FLYWHEEL_ENDPOINT` (y opcionalmente `KITSUNE_FLYWHEEL_TOKEN`, o los incrustas
   al compilar con esas variables de entorno). El motor local usa por defecto el GGUF comunitario

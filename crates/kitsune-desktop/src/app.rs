@@ -563,7 +563,7 @@ impl AppView {
         });
         // Preferencias restauradas de MCP y plugins al arrancar el motor.
         self.send_mcp_config();
-        // Si el modelo activo es Kitsune Power, instala Kitsune 1.0 0.8B en segundo plano.
+        // Si el modelo activo es Kitsune Power, instala Kitsune 1.0.0-0.8B en segundo plano.
         self.warm_local_if_selected();
     }
 
@@ -714,7 +714,7 @@ impl AppView {
         self.warm_local_if_selected();
     }
 
-    /// Si el modelo activo es Kitsune 1.0 0.8B (Kitsune Power), lanza su instalación
+    /// Si el modelo activo es Kitsune 1.0.0-0.8B (Kitsune Power), lanza su instalación
     /// silenciosa en segundo plano (descarga + carga) sin esperar a que el usuario envíe.
     fn warm_local_if_selected(&self) {
         if self.state.local_free_active() {
@@ -4158,12 +4158,12 @@ impl AppView {
                         let percent = p.bytes as f64 / p.total as f64 * 100.0;
                         match p.eta_secs {
                             Some(secs) => {
-                                format!("Kitsune 1.0 · {percent:.0}% · ~{}", format_eta(secs))
+                                format!("Kitsune 1.0.0 · {percent:.0}% · ~{}", format_eta(secs))
                             }
                             None if p.bytes == 0 => {
-                                format!("Kitsune 1.0 · {:.0} MB", p.total as f64 / 1_048_576.0)
+                                format!("Kitsune 1.0.0 · {:.0} MB", p.total as f64 / 1_048_576.0)
                             }
-                            None => format!("Kitsune 1.0 · {percent:.0}%"),
+                            None => format!("Kitsune 1.0.0 · {percent:.0}%"),
                         }
                     } else {
                         "Kitsune Power · descargando…".to_string()

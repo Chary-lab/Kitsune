@@ -308,7 +308,7 @@ pub enum Command {
     SetFlywheelOptIn {
         enabled: bool,
     },
-    /// Instala silenciosamente Kitsune 1.0 0.8B en Kitsune Power (descarga + carga en
+    /// Instala silenciosamente Kitsune 1.0.0-0.8B en Kitsune Power (descarga + carga en
     /// segundo plano, sin bloquear la UI) al seleccionar el modelo local.
     WarmLocalModel,
     /// Ajustes en caliente desde la vista de Configuración (solo memoria de sesión).

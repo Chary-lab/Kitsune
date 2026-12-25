@@ -1272,6 +1272,36 @@ async fn run_engine(
     let mut active: Option<ActiveTurn> = None;
     let mut queued: VecDeque<Command> = VecDeque::new();
 
+    // Auto-actualización de Kitsune Power sin reiniciar: cada `KITSUNE_UPDATE_CHECK_SECS`
+    // (30 min por defecto) comprueba si hay una revisión nueva en HF, la descarga en segundo
+    // plano y avisa; el siguiente turno local la instala automáticamente.
+    {
+        let evt_updates = evt_tx.clone();
+        tokio::spawn(async move {
+            let secs = std::env::var("KITSUNE_UPDATE_CHECK_SECS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(1800)
+                .max(5);
+            let mut tick = tokio::time::interval(tokio::time::Duration::from_secs(secs));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if let Ok(Some(info)) = crate::ai::local_engine::prefetch_update_if_any().await {
+                    let _ = evt_updates
+                        .send(AgentEvent::Notice {
+                            text: format!(
+                                "Kitsune Power: nueva versión {} descargada en segundo plano; se instalará automáticamente en el próximo turno.",
+                                info.version
+                            ),
+                            is_error: false,
+                        })
+                        .await;
+                }
+            }
+        });
+    }
+
     loop {
         if let Some(turn) = active.as_mut() {
             tokio::select! {
@@ -1442,7 +1472,7 @@ async fn run_engine(
                 }
             }
             Command::WarmLocalModel => {
-                // Instalación silenciosa de Kitsune 1.0 0.8B en Kitsune Power: descarga y
+                // Instalación silenciosa de Kitsune 1.0.0-0.8B en Kitsune Power: descarga y
                 // carga en segundo plano, sin bloquear la UI ni el bucle de comandos.
                 let evt_warm = evt_tx.clone();
                 tokio::spawn(async move {

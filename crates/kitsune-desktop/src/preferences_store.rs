@@ -316,7 +316,11 @@ pub fn apply(state: &mut AppState, prefs: &Preferences, keep_cli_model: bool) {
     state.disabled_plugins = prefs.disabled_plugins.clone();
 
     if !keep_cli_model && !prefs.active_model.trim().is_empty() {
-        let active = prefs.active_model.trim();
+        let active = match prefs.active_model.trim() {
+            // Migración de preferencias antiguas: el id local pasó a llevar el SemVer completo.
+            "kitsune-1.0-0.8b" => crate::agent::models::LOCAL_MODEL_ID,
+            otra => otra,
+        };
         if state
             .models
             .iter()
