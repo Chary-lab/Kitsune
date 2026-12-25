@@ -63,6 +63,16 @@ def cargar_eval(path: str | Path) -> list[dict]:
     return filas
 
 
+def _tokenizador_texto(tokenizer):
+    """Qwen3.5 devuelve un procesador multimodal (imágenes primero); para texto puro
+    se usa el tokenizador interno. Si ya es un tokenizador normal, se devuelve tal cual."""
+    for attr in ("tokenizer", "text_tokenizer"):
+        interno = getattr(tokenizer, attr, None)
+        if interno is not None and hasattr(interno, "batch_decode"):
+            return interno
+    return tokenizer
+
+
 def construir_prompt(tokenizer, messages: list[dict]) -> str:
     """Aplica la plantilla de chat con el pensamiento activado (Qwen3.5 lo trae off)."""
     try:
@@ -211,29 +221,33 @@ def evaluar_modelo(
     t0 = time.time()
     fue_entrenando = bool(getattr(model, "training", False))
     model.eval()
-    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else tokenizer.eos_token_id
-    if tokenizer.pad_token_id is None:
-        tokenizer.pad_token = tokenizer.eos_token
-    pad_anterior = getattr(tokenizer, "padding_side", "right")
-    tokenizer.padding_side = "left"
+    tok = _tokenizador_texto(tokenizer)
+    if tok.pad_token_id is None:
+        tok.pad_token = tok.eos_token
+    pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    pad_anterior = getattr(tok, "padding_side", "right")
+    tok.padding_side = "left"
     device = next(model.parameters()).device
     tam = max(1, int(batch_size))
     try:
         for inicio in range(0, len(filas), tam):
             lote = filas[inicio : inicio + tam]
             prompts = [construir_prompt(tokenizer, fila["messages"]) for fila in lote]
-            entradas = tokenizer(prompts, return_tensors="pt", padding=True)
-            entradas = {k: v.to(device) for k, v in entradas.items()}
+            try:
+                entradas = tok(prompts, return_tensors="pt", padding=True)
+            except Exception:
+                entradas = tokenizer(text=prompts, return_tensors="pt", padding=True)
+            entradas = {k: v.to(device) for k, v in entradas.items() if hasattr(v, "to")}
             with torch.no_grad():
                 salida = model.generate(
                     **entradas,
                     max_new_tokens=max_new_tokens,
                     do_sample=False,
                     pad_token_id=pad_id,
-                    eos_token_id=tokenizer.eos_token_id,
+                    eos_token_id=tok.eos_token_id,
                 )
             nuevo = salida[:, entradas["input_ids"].shape[1] :]
-            textos = tokenizer.batch_decode(nuevo, skip_special_tokens=True)
+            textos = tok.batch_decode(nuevo, skip_special_tokens=True)
             for fila, texto in zip(lote, textos):
                 res = analizar_salida(texto, fila.get("expected"))
                 res["id"] = fila.get("id", f"eval-{inicio}")
@@ -254,7 +268,7 @@ def evaluar_modelo(
             hecho = min(inicio + tam, len(filas))
             print(f"[{etiqueta}] {hecho}/{len(filas)} evaluados ({time.time() - t0:.0f}s)", flush=True)
     finally:
-        tokenizer.padding_side = pad_anterior
+        tok.padding_side = pad_anterior
         if fue_entrenando:
             model.train()
     resumen = resumir(resultados, filas)
