@@ -728,9 +728,15 @@ fn build_request(req: &ChatRequest) -> Result<RequestBuilder, LlmError> {
         builder = builder.set_tool_choice(ToolChoice::None);
     }
     // Anti-bucle del pensamiento: presencia alta + temperatura/top_p moderados.
+    // Qwen3.5 Small (0.8B) trae el modo pensamiento DESACTIVADO por defecto: se activa
+    // explícitamente (`enable_thinking = true`) para que el freno de 300 tokens en  thinking
+    // tenga efecto. Top-k 20 y min-p 0.0 son los valores recomendados por Unsloth para Qwen3.5.
     Ok(builder
+        .enable_thinking(true)
         .set_sampler_temperature(0.6)
         .set_sampler_topp(0.95)
+        .set_sampler_topk(20)
+        .set_sampler_minp(0.0)
         .set_sampler_presence_penalty(1.5)
         .set_sampler_max_len(req.max_tokens.clamp(256, 8192) as usize))
 }

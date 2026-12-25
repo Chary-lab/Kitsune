@@ -108,7 +108,7 @@ python brain-pipeline/scripts/3_publicar.py --entrenado
 | Script | Qué hace |
 |---|---|
 | `1_deduplicar.py` | Descarga `inbox/**` y `state/**` del dataset. Descarta duplicados exactos (SHA-256 del JSON canónico, incluida la base curada y lo ya visto) y trayectorias con similitud semántica **> 0.85** (`sentence-transformers/all-MiniLM-L6-v2`, CPU) frente a la base curada, lo ya entrenado y lo aceptado en la tanda. |
-| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 4-bit de Unsloth (`num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `UD-Q4_K_XL` y `q4_k_m` como fallback. Falla en claro si no puede exportar. |
+| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `UD-Q4_K_XL` y `q4_k_m` como fallback. Falla en claro si no puede exportar. |
 | `3_publicar.py` | Con `--entrenado` (o `ENTRENADO=1`) sube el GGUF + `flywheel_meta.json` + model card al repo de modelo; después actualiza `state/…` en el dataset y elimina los `inbox/…` procesados. Sin entrenamiento solo cierra estado e inbox. Si la subida falla, el inbox queda intacto para el reintento. |
 
 Pruebas locales sin GPU ni red (con `--entrada-local` y `--sin-semantica`):

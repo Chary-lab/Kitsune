@@ -186,9 +186,11 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   Apple Metal; por defecto el binario es CPU multihilo (rayon). Para GPU:
   `cargo build -p kitsune-desktop --features gpu-cuda` (requiere CUDA Toolkit + MSVC) o
   `--features gpu-metal` en macOS. Si la GPU falla, cae a CPU sin mostrar errores.
-- **Anti-bucle**: `temperature = 0.6`, `top_p = 0.95`, `presence_penalty = 1.5`; el bloque
-  `…` se limita a **300 tokens**; al excederlo se corta, se cierra el bloque y el turno se
-  marca `en_bucle` (se descarta para entrenamiento).
+- **Anti-bucle**: `temperature = 0.6`, `top_p = 0.95`, `top_k = 20`, `min_p = 0.0`,
+  `presence_penalty = 1.5`, y `enable_thinking = true` (Qwen3.5 Small trae el pensamiento
+  desactivado por defecto; se activa para que el freno tenga efecto). El bloque de
+  pensamiento se limita a **300 tokens**; al excederlo se corta, se cierra el bloque y el turno
+  se marca `en_bucle` (se descarta para entrenamiento).
 - **Aviso transparente**: indicador sutil `Kitsune Power · Gratis` en la barra superior
   (clic → Ajustes → Preferencias) y toggle **Envío anónimo de mejoras**.
 - **Data Flywheel** (`src/flywheel/`): al terminar cada turno, `evaluator.rs` aprueba la
@@ -201,7 +203,7 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
 - **Fábrica semanal** (`brain-pipeline/` + `.github/workflows/autotrain.yml`): Worker de
   Cloudflare (<60 líneas) → dataset privado de Hugging Face → `1_deduplicar.py` (SHA-256 +
   similitud semántica >85% con `all-MiniLM-L6-v2`) → `2_entrenar.py` (70% nuevas + 30%
-  `data/base_curada.jsonl`, Unsloth desde `unsloth/Qwen3.5-0.8B`, 1 época, GGUF
+  `data/base_curada.jsonl`, Unsloth desde `unsloth/Qwen3.5-0.8B`, LoRA 16-bit (recomendado para Qwen3.5, fallback 4-bit), 1 época, GGUF
   `UD-Q4_K_XL`/`q4_k_m`) → `3_publicar.py` al repo público del modelo (`HF_MODEL_REPO`). La GPU
   la aporta Kaggle (`brain-pipeline/kaggle/kaggle_train.py`, T4 x2 + Unsloth) y el workflow
   semanal lo lanza con `kaggle kernels push`; también se puede programar desde Kaggle.
