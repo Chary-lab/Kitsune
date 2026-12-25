@@ -4139,7 +4139,7 @@ impl AppView {
             .gap(px(2.))
             .flex_none();
 
-        // ----- Indicador sutil del Modo Gratuito Comunitario (motor local mistralrs) -----
+        // ----- Indicador sutil del Modo Gratuito Comunitario (motor local llama.cpp) -----
         if state.local_free_active() {
             let progress = state.local_model_progress.as_ref();
             let downloading = progress.is_some_and(|p| {

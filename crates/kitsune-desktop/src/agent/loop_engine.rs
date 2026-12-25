@@ -1458,12 +1458,15 @@ async fn run_engine(
                 });
             }
             Command::SetModel { model } => {
+                let mut apagar_local = false;
                 if let Some(rt) = runtime.as_mut() {
                     if let Some(idx) = rt.models.iter().position(|m| m.id == model) {
                         if rt.selected_model != idx {
                             rt.selected_model = idx;
                             rt.context.window =
                                 effective_context_window(rt.models[idx].context_window);
+                            apagar_local =
+                                rt.models[idx].id != crate::agent::models::LOCAL_MODEL_ID;
                             let _ = evt_tx
                                 .send(AgentEvent::Notice {
                                     text: format!(
@@ -1479,7 +1482,13 @@ async fn run_engine(
                         // no se use un modelo obsoleto en el siguiente turno.
                         rt.selected_model = usize::MAX;
                         rt.context.window = 0;
+                        apagar_local = true;
                     }
+                }
+                // Autonomía de recursos: si ya no está activo Kitsune Power, se apaga el motor
+                // local y se libera el GGUF/contexto de RAM/VRAM.
+                if apagar_local {
+                    crate::ai::local_engine::unload().await;
                 }
             }
             Command::SetDisabledProviders { providers } => {

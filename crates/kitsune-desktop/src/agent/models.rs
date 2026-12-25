@@ -10,7 +10,7 @@ pub enum ProviderKind {
     Mock,
     OpenAiCompatible,
     Anthropic,
-    /// Motor local gratuito embebido (mistralrs + GGUF), sin API key.
+    /// Motor local gratuito embebido (llama.cpp + GGUF), sin API key.
     LocalFree,
 }
 
@@ -102,7 +102,7 @@ impl ModelSpec {
         self.kind == ProviderKind::Anthropic
     }
 
-    /// ¿Es el modelo local gratuito (mistralrs + GGUF, sin API key ni nube)?
+    /// ¿Es el modelo local gratuito (llama.cpp + GGUF, sin API key ni nube)?
     pub fn is_local(&self) -> bool {
         self.kind == ProviderKind::LocalFree
     }
@@ -235,7 +235,7 @@ impl ModelSpec {
 }
 
 /// Resuelto modelo + credenciales + endpoint. `is_local()` identifica al
-/// proveedor gratuito embebido (mistralrs) para enrutar el streaming sin HTTP.
+/// proveedor gratuito embebido (llama.cpp) para enrutar el streaming sin HTTP.
 #[derive(Clone, Debug)]
 pub struct ResolvedModel {
     pub spec: ModelSpec,
@@ -489,7 +489,7 @@ pub fn build_catalog() -> Vec<ModelSpec> {
         LOCAL_KEY_ENV,
         "",
         "",
-        32_768,
+        8_192,
         4_096,
         0.0,
         0.0,

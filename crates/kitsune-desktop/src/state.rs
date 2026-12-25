@@ -2134,7 +2134,7 @@ impl AppState {
         self.models.iter().find(|m| m.id == self.model_id)
     }
 
-    /// ¿Está activo el Modo Gratuito Comunitario (modelo local mistralrs seleccionado)?
+    /// ¿Está activo el Modo Gratuito Comunitario (modelo local llama.cpp seleccionado)?
     pub fn local_free_active(&self) -> bool {
         self.current_model().is_some_and(ModelSpec::is_local)
     }

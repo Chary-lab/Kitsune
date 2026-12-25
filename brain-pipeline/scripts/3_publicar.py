@@ -149,7 +149,7 @@ def subir_modelo(api, repo_modelo: str, out_dir: Path, version: str, info_versio
     ggufs = sorted(gguf_dir.glob("*.gguf"))
     if not ggufs:
         raise SystemExit(f"No hay archivos .gguf en {gguf_dir}; no se puede publicar el modelo.")
-    nombre = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf")
+    nombre = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-Q4_K_M.gguf")
     candidato = gguf_dir / nombre
     principal = candidato if candidato.is_file() else max(ggufs, key=lambda p: p.stat().st_size)
     meta_path = gguf_dir / "flywheel_meta.json"

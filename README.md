@@ -27,11 +27,16 @@ persistencia local de preferencias y sesiones.
 Requisitos: Rust estable (`rust-toolchain.toml`), Windows x64 (probado en Windows 11) y los
 binarios Blood ya empaquetados en `resources/blood-tools/windows-x64/` (o `KITSUNE_BLOOD_TOOLS`).
 El compilador Blood se autodetecta en `.cache/blood-*/bin/blood.exe` (o `KITSUNE_BLOOD_BIN`).
+El motor local embebe `llama.cpp` (`llama-cpp-2`): para compilar desde fuentes se necesita
+**CMake** y **libclang** (bindgen) visibles (`LIBCLANG_PATH` apuntando a la carpeta de
+`libclang.dll`); el instalador ya incluye el binario compilado. Opcionalmente
+`--features gpu-cuda` (CUDA Toolkit + MSVC), `gpu-metal` (macOS) o `gpu-vulkan`; si no hay
+GPU compatible, el motor usa CPU multihilo automáticamente.
 
 ```powershell
 # Compilar y probar
 cargo build --workspace
-cargo test -p kitsune-desktop             # más de 210 tests sin red (motor con proveedor guionado interno, tools, compresor, permisos, menciones @, sesiones/pestañas, descubrimiento de modelos, roles/comportamiento, skills, memoria, propuestas, plugins, MCP, UI, proveedores)
+cargo test -p kitsune-desktop             # más de 390 tests sin red (motor con proveedor guionado interno, tools, compresor, permisos, menciones @, sesiones/pestañas, descubrimiento de modelos, roles/comportamiento, skills, memoria, propuestas, plugins, MCP, UI, proveedores)
 
 # GUI con API real (NVIDIA NIM): elige el modelo NVIDIA automáticamente si NVIDIA_API_KEY está definida
 $env:NVIDIA_API_KEY = "nvapi-..."
@@ -171,27 +176,23 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
 - **Cero configuración**: si no hay ninguna API key configurada, Kitsune selecciona solo
   **Kitsune 1.0 0.8B** (id `kitsune-1.0-0.8b`), servido por el host local embebido
   **Kitsune Power** (`crates/kitsune-desktop/src/ai/local_engine.rs`). Todo corre dentro del
-  binario con `mistralrs` 0.8.1 + GGUF: no se invocan `ollama`, `llama-server` ni ejecutables
-  externos.
-- **Instalación silenciosa al elegir Kitsune Power**: al seleccionarlo (o si se auto-activa,
-  aunque se haya omitido la guía o exista una API configurada y quieras probarlo) se descarga
-  y carga en segundo plano sin bloquear la UI. La barra superior y Ajustes → Preferencias
-  muestran el estimado (`Kitsune 1.0 · 559 MB` al inicio, luego `42% · ~2 min`), y al terminar
-  aparece el aviso «Kitsune Power listo». Se descarga la base limpia
-  `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde `unsloth/Qwen3.5-0.8B-GGUF` y se cachea en
-  `<state_dir>/models/` bajo la identidad Kitsune 1.0 0.8B. Se usa `Q4_K_M` estándar porque el
-  cargador GGUF de `mistralrs`/candle no soporta los tensores `IQ4_XS` de `UD-Q4_K_XL`. Si se
-  define `KITSUNE_MODEL_REPO` (repo comunitario del Flywheel), usa
-  `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza solo cuando cambia la revisión `main` de
-  Hugging Face (comprobación cada 6 h).
-- **GPU/CPU silencioso**: detecta NVIDIA (`C:\Windows\System32\nvcuda.dll` / `libcuda.so`) o
-  Apple Metal; por defecto el binario es CPU multihilo (rayon). Para GPU:
-  `cargo build -p kitsune-desktop --features gpu-cuda` (requiere CUDA Toolkit + MSVC) o
-  `--features gpu-metal` en macOS. Si la GPU falla, cae a CPU sin mostrar errores.
+  binario con **`llama.cpp` embebido** (`llama-cpp-2`) + GGUF: no se invocan `ollama`,
+  `llama-server` ni ejecutables externos.
+- **Instalación silenciosa y autonomía de recursos**: al elegir Kitsune Power (o si se
+  auto-activa sin API keys) descarga y carga el GGUF en segundo plano con progreso/ETA; si se
+  cambia a un modelo de API, el motor se apaga y libera RAM/VRAM. Primero intenta el repo
+  comunitario `recargarcod1/Kitsune-1.0-0.8B-GGUF`
+  (`Kitsune-1.0-0.8B-Q4_K_M.gguf`) y, si aún no está disponible o falla, cae a la base limpia
+  `unsloth/Qwen3.5-0.8B-GGUF` (`Qwen3.5-0.8B-Q4_K_M.gguf`, ~533 MB). Cachea en
+  `<state_dir>/models/` y comprueba la revisión `main` cada 6 h para auto-actualizarse.
+- **GPU/CPU automático**: detecta NVIDIA (`C:\Windows\System32\nvcuda.dll` / `libcuda.so`) o
+  Apple Metal; con el binario compilado con `--features gpu-cuda` (CUDA Toolkit + MSVC),
+  `--features gpu-metal` (macOS) o `--features gpu-vulkan`, descarga capas a GPU; si falla o no
+  hay GPU, usa CPU multihilo (`llama.cpp` con AVX2/AVX512/NEON). En la prueba limpia en CPU:
+  Qwen3.5-0.8B Q4_K_M respondió en ~2,9 s (~35 tok/s).
 - **Anti-bucle**: `temperature = 0.6`, `top_p = 0.95`, `top_k = 20`, `min_p = 0.0`,
-  `presence_penalty = 1.5`, y `enable_thinking = true` (Qwen3.5 Small trae el pensamiento
-  desactivado por defecto; se activa para que el freno tenga efecto). El bloque de
-  pensamiento se limita a **300 tokens**; al excederlo se corta, se cierra el bloque y el turno
+  `presence_penalty = 1.5`, con pensamiento activado mediante la plantilla Qwen3.5. El bloque
+  de pensamiento se limita a **300 tokens**; al excederlo se corta, se cierra el bloque y el turno
   se marca `en_bucle` (se descarta para entrenamiento).
 - **Aviso transparente**: indicador sutil `Kitsune Power · Gratis` en la barra superior
   (clic → Ajustes → Preferencias) y toggle **Envío anónimo de mejoras**.
@@ -206,8 +207,7 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   Cloudflare (<60 líneas) → dataset privado de Hugging Face → `1_deduplicar.py` (SHA-256 +
   similitud semántica >85% con `all-MiniLM-L6-v2`) → `2_entrenar.py` (70% nuevas + 30%
   `data/base_curada.jsonl`, Unsloth desde `unsloth/Qwen3.5-0.8B`, LoRA 16-bit (recomendado para Qwen3.5, fallback 4-bit), 1 época, GGUF
-  `q4_k_m` (compatible con `mistralrs`; `UD-Q4_K_XL` usa `IQ4_XS` y no carga en candle);
-  evalúa antes/después con `evaluar.py`) → `3_publicar.py` al repo
+  `q4_k_m` (compatible con el motor embebido `llama.cpp`); evalúa antes/después con `evaluar.py`) → `3_publicar.py` al repo
   público del modelo (`HF_MODEL_REPO`). La GPU la aporta Kaggle
   (`brain-pipeline/kaggle/kaggle_train.py`, T4 x2 + Unsloth) y el workflow semanal lo lanza
   con `kaggle kernels push`; también se puede programar desde Kaggle. El seed inicial
@@ -223,8 +223,9 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   según `brain-pipeline/README.md`; nada privado se guarda en el repo.
 - **Envío anónimo desactivado por defecto**: el cliente no manda ninguna trayectoria hasta que
   definas `KITSUNE_FLYWHEEL_ENDPOINT` (y opcionalmente `KITSUNE_FLYWHEEL_TOKEN`, o los incrustas
-  al compilar con esas variables de entorno). Si se define `KITSUNE_MODEL_REPO`, el motor local
-  usa el GGUF comunitario en lugar de la base limpia de `unsloth/Qwen3.5-0.8B-GGUF`.
+  al compilar con esas variables de entorno). El motor local usa por defecto el GGUF comunitario
+  si está publicado y, si no, la base limpia de `unsloth/Qwen3.5-0.8B-GGUF`; `KITSUNE_MODEL_REPO`
+  y `KITSUNE_MODEL_FILE` permiten forzar otro origen.
 - **Subagentes con internet**: Explorer, General y Tester pueden usar `web_search` y
   `web_fetch` (además de las herramientas locales). El Explorador tiene 6 pasos y
   General/Tester 8, con más cuota de salida para páginas web y búsqueda web también en el

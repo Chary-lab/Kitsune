@@ -1,7 +1,7 @@
 ﻿# Kitsune Power · Data Flywheel (`brain-pipeline/`)
 
 Ciclo autónomo de mejora semanal para **Kitsune 1.0 0.8B**, el modelo local gratuito que
-sirve el host embebido **Kitsune Power** (`mistralrs` + GGUF) dentro del binario de Kitsune.
+sirve el host embebido **Kitsune Power** (`llama.cpp` embebido + GGUF) dentro del binario de Kitsune.
 
 ```text
 Kitsune (desktop)                         Nube gratuita                              Usuarios
@@ -16,7 +16,7 @@ POST NDJSON ──► Cloudflare Worker ──► dataset privado HF (`inbox/…
                      cada domingo 03:00 UTC ▼  .github/workflows/autotrain.yml
                      1_deduplicar.py  → SHA-256 + similitud semántica > 85% (all-MiniLM-L6-v2)
                      2_entrenar.py    → 70% nuevas únicas + 30% base_curada, Unsloth 1 época
-                                        desde `unsloth/Qwen3.5-0.8B` → GGUF `q4_k_m` (compatible con mistralrs)
+                                        desde `unsloth/Qwen3.5-0.8B` → GGUF `q4_k_m` (compatible con el motor local `llama.cpp`)
                      3_publicar.py    → sube `Kitsune-1.0-0.8B-Q4_K_M.gguf` a HF,
                                         actualiza estado y limpia el inbox
                                             │
@@ -29,7 +29,7 @@ POST NDJSON ──► Cloudflare Worker ──► dataset privado HF (`inbox/…
 
 | Archivo (en `crates/kitsune-desktop/src/`) | Función |
 |---|---|
-| `ai/local_engine.rs` | Motor nativo `mistralrs`: **instalación silenciosa en segundo plano** al elegir Kitsune Power (`warm_up`: descarga con tamaño total, porcentaje y ETA visible en la barra superior y en Ajustes → Preferencias, y carga en memoria), caché en `<state_dir>/models/`, detección silenciosa de GPU NVIDIA/Metal (features `gpu-cuda` / `gpu-metal`; por defecto CPU multihilo), streaming con herramientas y freno anti-bucle de 300 tokens en `…`. |
+| `ai/local_engine.rs` | Motor local nativo `llama.cpp` embebido (`llama-cpp-2`, sin ejecutables externos): **instalación silenciosa en segundo plano** al elegir Kitsune Power (`warm_up`: descarga ~533 MB con porcentaje/ETA visible en la barra superior y en Ajustes → Preferencias, y carga en memoria), caché en `<state_dir>/models/`, apagado y liberación de RAM/VRAM al cambiar a un modelo de API, detección silenciosa de GPU NVIDIA/Metal (features `gpu-cuda` / `gpu-metal` / `gpu-vulkan`; por defecto CPU multihilo), GGUF `Q4_K_M`, prompt ChatML con pensamiento activado, streaming con herramientas y freno anti-bucle de 300 tokens. |
 | `flywheel/evaluator.rs` | Aprueba una trayectoria solo si: turno `Completed`, sin bucle, sin JSON inválido sin corregir, verificado con la última verificación después de la última edición en `exit_code 0`, con fricción real y sin pasos triviales/repetitivos. |
 | `flywheel/sanitizer.rs` | Regex de privacidad: rutas `C:\Users\…`, `/home/…`, `/Users/…`, UNC → `/workspace/…`; `sk-…`, `hf_…`, `ghp_…`, Bearer, variables `*_TOKEN`, `*_API_KEY`, JSON `"api_key"`, PEM → `<REDACTED>`. |
 | `flywheel/uploader.rs` | Cola global + `tokio::spawn`; espera 12 s antes de enviar (si el usuario revierte un archivo desde el Inspector se cancela todo lo pendiente), sanitiza antes de encolar y hace `POST` NDJSON al Worker. |
@@ -138,7 +138,7 @@ python brain-pipeline/scripts/3_publicar.py --entrenado
 | Script | Qué hace |
 |---|---|
 | `1_deduplicar.py` | Descarga `inbox/**` y `state/**` del dataset. Descarta duplicados exactos (SHA-256 del JSON canónico, incluida la base curada y lo ya visto) y trayectorias con similitud semántica **> 0.85** (`sentence-transformers/all-MiniLM-L6-v2`, CPU) frente a la base curada, lo ya entrenado y lo aceptado en la tanda. |
-| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback (el motor local usa `q4_k_m` porque `mistralrs`/candle no soporta `IQ4_XS`). Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. |
+| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback (el motor local usa `llama.cpp` embebido con GGUF `q4_k_m`). Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. |
 | `3_publicar.py` | Con `--entrenado` (o `ENTRENADO=1`) calcula la nueva versión SemVer, sube el GGUF + `flywheel_meta.json` + `version.json` + model card al repo de modelo; después actualiza `state/…` en el dataset y elimina los `inbox/…` procesados. Sin entrenamiento solo cierra estado e inbox. Si la subida falla, el inbox queda intacto para el reintento. |
 | `evaluar.py` | Benchmark antes/después: llamada a herramienta con JSON válido, acierto de primera herramienta/argumentos, intención de verificar (`exec_shell`/`blood_verify`/`blood_run`), bloque `…` conciso (≤1200 chars) y no regresión en preguntas generales. Generación greedy por lotes en GPU. |
 | `generar_seed_10k.py` | Generador determinista del seed: 7.000 trayectorias nuevas (todas las familias) + 3.000 base curada (familias limpias) + `eval_set.jsonl` (100 código + 12 generales), con validación de esquema/JSON y manifiesto SHA-256. |

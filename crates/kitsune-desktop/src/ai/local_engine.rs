@@ -1,67 +1,75 @@
 //! Motor LLM local gratuito ("Modo Gratuito Comunitario"): modelo **Kitsune 1.0 0.8B**
-//! servido por el host embebido **Kitsune Power** (`mistralrs` + GGUF).
+//! servido por el host embebido **Kitsune Power** (`llama.cpp` vía `llama-cpp-2` + GGUF).
 //!
 //! - Todo corre compilado dentro del binario (sin `ollama`, `llama-server` ni binarios externos).
-//! - La primera vez descarga la base limpia `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` desde Hugging Face
-//!   con progreso hacia la UI (`LocalProgress`) y la cachea en `<state_dir>/models/` bajo la
+//! - La primera vez descarga la base limpia `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde Hugging
+//!   Face con progreso hacia la UI (`LocalProgress`) y la cachea en `<state_dir>/models/` bajo la
 //!   identidad Kitsune 1.0 0.8B. Si se configura el repo comunitario del Flywheel
-//!   (`KITSUNE_MODEL_REPO`), descarga `Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf` y lo actualiza al
-//!   cambiar la revisión `main`.
-//! - GPU: si el binario se compiló con `--features gpu-cuda` / `gpu-metal` y se detecta
-//!   NVIDIA (`nvcuda.dll` / `libcuda.so`) o Apple Metal, se usa la GPU; si falla o no existe,
-//!   se cae silenciosamente a CPU multihilo (rayon).
+//!   (`KITSUNE_MODEL_REPO`), descarga `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza al cambiar
+//!   la revisión `main`.
+//! - GPU/CPU automático: si el binario se compiló con `--features gpu-cuda` / `gpu-metal` y se
+//!   detecta NVIDIA (`nvcuda.dll` / `libcuda.so`) o Apple Metal, se descargan capas a la GPU;
+//!   si falla o no existe, se cae silenciosamente a CPU multihilo.
+//! - Apagado automático: al cambiar a un modelo de API se llama a [`unload`] y se libera el GGUF
+//!   y el contexto; el motor solo se inicializa cuando se selecciona Kitsune Power.
 //! - Anti-bucle: con `temperature=0.6`, `top_p=0.95`, `presence_penalty=1.5`, el pensamiento
-//!   (`...`) se limita a 300 tokens; al excederlo se corta, se cierra el bloque y se marca
+//!   (`…`) se limita a 300 tokens; al excederlo se corta, se cierra el bloque y se marca
 //!   el turno como `en_bucle` (el evaluador del Data Flywheel lo descarta).
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use mistralrs::{
-    CalledFunction, Function, GgufModelBuilder, Model, RequestBuilder, Response, TextMessageRole,
-    Tool, ToolCallResponse, ToolCallType, ToolChoice, ToolType, Usage,
-};
+use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::{LlamaModel, params::LlamaModelParams};
+use llama_cpp_2::sampling::LlamaSampler;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 
 use crate::agent::client::{CancelFlag, ChatRequest, LlmError, StreamEvent, StreamOutcome};
 use crate::agent::context::Role;
 use crate::agent::events::LocalModelPhase;
-use crate::agent::models::TokenUsage;
 
 /// Repo GGUF base por defecto (cero configuración, primera ejecución): base limpia.
 pub const BASE_MODEL_REPO: &str = "unsloth/Qwen3.5-0.8B-GGUF";
-/// Archivo GGUF base (~559 MB) tal como lo publica Unsloth.
-pub const BASE_MODEL_FILE: &str = "Qwen3.5-0.8B-UD-Q4_K_XL.gguf";
-/// Repo del tokenizer/plantilla (base limpia `unsloth/Qwen3.5-0.8B`).
-pub const BASE_TOKENIZER_REPO: &str = "unsloth/Qwen3.5-0.8B";
+/// Archivo GGUF base (~533 MB) con cuantización K estándar.
+pub const BASE_MODEL_FILE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
 /// Nombre del GGUF comunitario (Kitsune 1.0 0.8B) publicado por el Data Flywheel.
-pub const KITSUNE_MODEL_FILE: &str = "Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf";
+pub const KITSUNE_MODEL_FILE: &str = "Kitsune-1.0-0.8B-Q4_K_M.gguf";
+/// Repo comunitario por defecto para Kitsune Power (auto-actualización sin configuración).
+pub const DEFAULT_COMMUNITY_MODEL_REPO: &str = "recargarcod1/Kitsune-1.0-0.8B-GGUF";
 
-/// Presupuesto máximo de pensamiento por bloque `...` (en tokens aproximados).
+/// Presupuesto máximo de pensamiento por bloque `…` (en tokens aproximados).
 pub const THINK_BUDGET_TOKENS: usize = 300;
 /// Aproximación de caracteres por token para medir el pensamiento en streaming.
 const CHARS_PER_TOKEN: usize = 4;
 const THINK_BUDGET_CHARS: usize = THINK_BUDGET_TOKENS * CHARS_PER_TOKEN;
-/// Tras frenar un bucle de pensamiento, si el modelo sigue sin cerrar `...` durante
+/// Tras frenar un bucle de pensamiento, si el modelo sigue sin cerrar `…` durante
 /// estos caracteres se corta la generación para no quemar CPU.
 const MAX_DROP_AFTER_BRAKE_CHARS: usize = 6_000;
 /// Paso mínimo de bytes entre eventos de progreso de descarga.
 const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
+/// Contexto máximo del motor local (coincide con `models.rs` para compactar a tiempo).
+const LOCAL_CONTEXT_TOKENS: u32 = 8_192;
+/// Tamaño máximo de lote de prompt por decode (memoria estable en CPU/GPU).
+const PROMPT_BATCH_TOKENS: usize = 512;
 const OPEN_THINK: &str = concat!("<", "think", ">");
 const CLOSE_THINK: &str = concat!("</", "think", ">");
 
 static ENGINE: OnceLock<tokio::sync::Mutex<Option<LoadedEngine>>> = OnceLock::new();
+static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
 static BRAKE_COUNT: AtomicU64 = AtomicU64::new(0);
 static WARM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static DEVICE_LABEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 struct LoadedEngine {
     key: String,
-    model: Arc<Model>,
+    model: Arc<LlamaModel>,
     /// Firma `repo:archivo` del origen con el que se cargó (para la comprobación periódica).
     source_sig: String,
     /// Última vez que se consultó la revisión en Hugging Face (auto-actualización del GGUF).
@@ -111,41 +119,45 @@ fn state_dir() -> PathBuf {
 struct ModelSource {
     repo: String,
     file: String,
-    tokenizer_repo: String,
 }
 
 impl ModelSource {
-    /// Fuente efectiva del GGUF: `KITSUNE_MODEL_REPO` (repo comunitario del Flywheel) o,
-    /// si no, `unsloth/Qwen3.5-0.8B-GGUF`. `HF_TOKEN` se usa si el repo es privado.
+    /// Fuente efectiva del GGUF: `KITSUNE_MODEL_REPO` (repo comunitario del Flywheel) y
+    /// `KITSUNE_MODEL_FILE`, o la base `unsloth/Qwen3.5-0.8B-GGUF`. `HF_TOKEN` se usa si el
+    /// repo es privado.
     fn from_env() -> Self {
         let repo = env_nonempty("KITSUNE_MODEL_REPO")
             .or_else(|| env_nonempty("KITSUNE_COMMUNITY_MODEL_REPO"))
-            .unwrap_or_else(|| BASE_MODEL_REPO.to_string());
+            .unwrap_or_else(|| DEFAULT_COMMUNITY_MODEL_REPO.to_string());
         let file = env_nonempty("KITSUNE_MODEL_FILE").unwrap_or_else(|| {
             if repo == BASE_MODEL_REPO {
                 BASE_MODEL_FILE.to_string()
             } else {
-                // Repo comunitario (Kitsune 1.0 0.8B): archivo con la marca propia.
                 KITSUNE_MODEL_FILE.to_string()
             }
         });
-        let tokenizer_repo = env_nonempty("KITSUNE_TOKENIZER_REPO")
-            .unwrap_or_else(|| BASE_TOKENIZER_REPO.to_string());
-        Self {
-            repo,
-            file,
-            tokenizer_repo,
-        }
+        Self { repo, file }
     }
 }
 
 #[derive(Clone, Debug)]
 struct PreparedModel {
     key: String,
-    /// Directorio local con el GGUF (se pasa como `model_id` a `GgufModelBuilder`).
-    model_id: String,
-    file_name: String,
-    tokenizer_repo: String,
+    model_path: PathBuf,
+}
+
+fn set_device_label(label: Option<&str>) {
+    if let Ok(mut guard) = DEVICE_LABEL.lock() {
+        *guard = label.map(str::to_string);
+    }
+}
+
+fn device_label() -> String {
+    DEVICE_LABEL
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_else(|| "CPU multihilo".to_string())
 }
 
 /// Detección silenciosa de GPU NVIDIA: `nvcuda.dll` en Windows o `libcuda.so*` en Linux.
@@ -224,8 +236,16 @@ fn clean_error(message: &str) -> String {
     }
 }
 
-fn map_err(err: impl std::fmt::Display) -> LlmError {
-    LlmError::Network(clean_error(&err.to_string()))
+fn backend() -> Result<&'static LlamaBackend, LlmError> {
+    if let Some(backend) = BACKEND.get() {
+        return Ok(backend);
+    }
+    let backend = LlamaBackend::init()
+        .map_err(|err| LlmError::Config(format!("llama.cpp backend: {err}")))?;
+    let _ = BACKEND.set(backend);
+    BACKEND
+        .get()
+        .ok_or_else(|| LlmError::Config("llama.cpp backend no inicializado".to_string()))
 }
 
 async fn resolve_revision(
@@ -298,12 +318,11 @@ async fn prepare_model(
         .map_err(|err| LlmError::Config(format!("no se pudo crear '{}': {err}", dir.display())))?;
     let target = dir.join(&source.file);
     let revision_path = dir.join("revision.txt");
+    let model_path = target.clone();
 
     let local_prepared = |key: String| PreparedModel {
         key,
-        model_id: dir.to_string_lossy().into_owned(),
-        file_name: source.file.clone(),
-        tokenizer_repo: source.tokenizer_repo.clone(),
+        model_path: model_path.clone(),
     };
 
     let revision = match resolve_revision(&client, source, token.as_deref()).await {
@@ -472,130 +491,145 @@ async fn prepare_model(
     )))
 }
 
-/// Intento de carga concreto: GPU/CPU y tokenizer remoto (con fallback al del GGUF).
-async fn try_build(
+/// Carga el GGUF en `llama.cpp`, descargando capas a GPU si `use_gpu` está activo.
+async fn load_model(
     prepared: &PreparedModel,
-    force_cpu: bool,
-    with_tok_model_id: bool,
-) -> Result<Model, String> {
-    let mut builder =
-        GgufModelBuilder::new(prepared.model_id.clone(), vec![prepared.file_name.clone()])
-            .with_max_num_seqs(8)
-            .with_prefix_cache_n(Some(8));
-    if with_tok_model_id {
-        builder = builder.with_tok_model_id(prepared.tokenizer_repo.clone());
-    }
-    if force_cpu {
-        builder = builder.with_force_cpu();
-    }
-    builder
-        .build()
-        .await
+    use_gpu: bool,
+) -> Result<LlamaModel, String> {
+    let backend = backend().map_err(|err| clean_error(&err.to_string()))?;
+    let model_path = prepared.model_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut params = LlamaModelParams::default();
+        if use_gpu {
+            params = params.with_n_gpu_layers(1000);
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            LlamaModel::load_from_file(backend, &model_path, &params)
+        }))
+        .map_err(|_| "pánico interno al cargar el modelo (llama.cpp)".to_string())?
         .map_err(|err| clean_error(&err.to_string()))
+    })
+    .await
+    .map_err(|err| format!("tarea de carga interrumpida: {err}"))?
 }
 
-/// Carga el GGUF en `mistralrs` (GPU si procede; si falla, CPU multihilo en silencio).
-/// Si el repo del tokenizer no está disponible, reintenta con el tokenizer incrustado en el GGUF.
+/// Carga el GGUF en `llama.cpp` (GPU si procede; si falla, CPU multihilo en silencio).
 async fn build_engine(
     prepared: &PreparedModel,
     on_progress: &mut (dyn FnMut(LocalProgress) + Send),
-) -> Result<Model, LlmError> {
+) -> Result<(LlamaModel, bool), LlmError> {
     let use_gpu = gpu_enabled();
+    let loading_msg = if use_gpu {
+        "Kitsune Power · cargando Kitsune 1.0 0.8B (GPU)…"
+    } else {
+        "Kitsune Power · cargando Kitsune 1.0 0.8B (CPU multihilo)…"
+    };
     on_progress(LocalProgress {
         phase: LocalModelPhase::Loading,
         bytes: 0,
         total: 0,
-        message: Some(
-            if use_gpu {
-                "Kitsune Power · cargando Kitsune 1.0 0.8B (GPU)…"
-            } else {
-                "Kitsune Power · cargando Kitsune 1.0 0.8B (CPU multihilo)…"
-            }
-            .to_string(),
-        ),
+        message: Some(loading_msg.to_string()),
     });
-    // Orden de intentos: GPU con tokenizer remoto → GPU con tokenizer del GGUF →
-    // CPU con tokenizer remoto → CPU con tokenizer del GGUF.
-    let mut attempts: Vec<(bool, bool)> = Vec::new();
-    if use_gpu {
-        attempts.push((false, true));
-        attempts.push((false, false));
-    }
-    attempts.push((true, true));
-    attempts.push((true, false));
     let mut errors: Vec<String> = Vec::new();
-    let mut fallback_announced = false;
-    for (force_cpu, with_tok) in attempts {
-        if force_cpu && use_gpu && !fallback_announced {
-            fallback_announced = true;
-            on_progress(LocalProgress {
-                phase: LocalModelPhase::Loading,
-                bytes: 0,
-                total: 0,
-                message: Some(
-                    "GPU no disponible para Kitsune Power; usando CPU multihilo.".to_string(),
-                ),
-            });
-        }
-        match try_build(prepared, force_cpu, with_tok).await {
-            Ok(model) => return Ok(model),
-            Err(err) => errors.push(err),
+    if use_gpu {
+        match load_model(prepared, true).await {
+            Ok(model) => return Ok((model, true)),
+            Err(err) => {
+                errors.push(format!("GPU: {err}"));
+                on_progress(LocalProgress {
+                    phase: LocalModelPhase::Loading,
+                    bytes: 0,
+                    total: 0,
+                    message: Some(
+                        "GPU no disponible para Kitsune Power; usando CPU multihilo.".to_string(),
+                    ),
+                });
+            }
         }
     }
-    Err(LlmError::Network(format!(
-        "no se pudo cargar Kitsune 1.0 0.8B en Kitsune Power: {}",
-        errors.join(" | ")
-    )))
+    match load_model(prepared, false).await {
+        Ok(model) => Ok((model, false)),
+        Err(err) => {
+            errors.push(format!("CPU: {err}"));
+            Err(LlmError::Network(format!(
+                "no se pudo cargar Kitsune 1.0 0.8B en Kitsune Power: {}",
+                errors.join(" | ")
+            )))
+        }
+    }
 }
 
 async fn ensure_model(
     cancel: &CancelFlag,
     on_progress: &mut (dyn FnMut(LocalProgress) + Send),
-) -> Result<Arc<Model>, LlmError> {
+) -> Result<Arc<LlamaModel>, LlmError> {
     let cell = ENGINE.get_or_init(|| tokio::sync::Mutex::new(None));
     let mut guard = cell.lock().await;
     let source = ModelSource::from_env();
     let source_sig = format!("{}:{}", source.repo, source.file);
+    let fallback_sig = format!("{source_sig}|fallback-base");
     // Auto-actualización perezosa: no se consulta Hugging Face en cada turno. La revisión
     // se comprueba como mucho cada `KITSUNE_MODEL_CHECK_SECS` (6 h por defecto; 0 = siempre).
     let check_secs = env_nonempty("KITSUNE_MODEL_CHECK_SECS")
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(6 * 3600);
     if let Some(loaded) = guard.as_ref()
-        && loaded.source_sig == source_sig
+        && (loaded.source_sig == source_sig || loaded.source_sig == fallback_sig)
         && (check_secs == 0 || loaded.checked_at.elapsed().as_secs() < check_secs)
     {
         return Ok(loaded.model.clone());
     }
-    let prepared = prepare_model(&source, cancel, on_progress).await?;
-    let cached_model = guard
-        .as_ref()
-        .and_then(|loaded| (loaded.key == prepared.key).then(|| loaded.model.clone()));
-    if let Some(model) = cached_model {
-        loaded_refresh(&mut guard, &source_sig);
+    let mut effective_sig = source_sig.clone();
+    let prepared = match prepare_model(&source, cancel, on_progress).await {
+        Ok(prepared) => prepared,
+        Err(err) if !matches!(err, LlmError::Cancelled) && source.repo != BASE_MODEL_REPO => {
+            // Red de seguridad: si el repo comunitario aún no tiene GGUF o falla, se usa la base
+            // limpia 1.0.0 y se reintenta el comunitario tras el TTL.
+            effective_sig = fallback_sig.clone();
+            let base = ModelSource {
+                repo: BASE_MODEL_REPO.to_string(),
+                file: BASE_MODEL_FILE.to_string(),
+            };
+            prepare_model(&base, cancel, on_progress).await?
+        }
+        Err(err) => return Err(err),
+    };
+    if let Some(loaded) = guard.as_ref()
+        && loaded.key == prepared.key
+    {
+        let model = loaded.model.clone();
+        loaded_refresh(&mut guard, &effective_sig);
         on_progress(LocalProgress {
             phase: LocalModelPhase::Ready,
             bytes: 0,
             total: 0,
-            message: Some("Kitsune Power listo · Kitsune 1.0 0.8B".to_string()),
+            message: Some(format!(
+                "Kitsune Power listo · Kitsune 1.0 0.8B ({})",
+                device_label()
+            )),
         });
         return Ok(model);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(LlmError::Cancelled);
     }
-    let model = Arc::new(build_engine(&prepared, on_progress).await?);
+    let (model, used_gpu) = build_engine(&prepared, on_progress).await?;
+    let model = Arc::new(model);
+    set_device_label(Some(if used_gpu { "GPU" } else { "CPU multihilo" }));
     *guard = Some(LoadedEngine {
         key: prepared.key.clone(),
         model: model.clone(),
-        source_sig,
+        source_sig: effective_sig,
         checked_at: Instant::now(),
     });
     on_progress(LocalProgress {
         phase: LocalModelPhase::Ready,
         bytes: 0,
         total: 0,
-        message: Some("Kitsune Power listo · Kitsune 1.0 0.8B".to_string()),
+        message: Some(format!(
+            "Kitsune Power listo · Kitsune 1.0 0.8B ({})",
+            device_label()
+        )),
     });
     Ok(model)
 }
@@ -608,62 +642,30 @@ fn loaded_refresh(guard: &mut Option<LoadedEngine>, source_sig: &str) {
     }
 }
 
-fn build_tools(disabled: &[String], extra: &[crate::agent::mcp::McpToolSpec]) -> Vec<Tool> {
-    let mut combined: Vec<Value> = crate::blood::registry::openai_tools();
-    for tool in extra {
-        combined.push(serde_json::json!({
-            "type": "function",
-            "function": {
-                "name": tool.name.clone(),
-                "description": tool.description.clone(),
-                "parameters": tool.parameters.clone(),
-            }
-        }));
-    }
-    let mut tools = Vec::new();
-    for value in combined {
-        let Some(function) = value.get("function") else {
-            continue;
-        };
-        let name = function
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if name.is_empty() || disabled.iter().any(|entry| entry == &name) {
-            continue;
+/// Apaga el motor local y libera el GGUF/contexto (se llama al cambiar a un modelo de API).
+pub async fn unload() {
+    if let Some(cell) = ENGINE.get() {
+        let mut guard = cell.lock().await;
+        if guard.take().is_some() {
+            set_device_label(None);
         }
-        let description = function
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let parameters = function
-            .get("parameters")
-            .cloned()
-            .and_then(|params| serde_json::from_value::<HashMap<String, Value>>(params).ok());
-        tools.push(Tool {
-            tp: ToolType::Function,
-            function: Function {
-                description,
-                name,
-                parameters,
-            },
-        });
     }
-    tools
 }
 
-/// Traduce la petición del harness (formato OpenAI) a una petición nativa de `mistralrs`.
-fn build_request(req: &ChatRequest) -> Result<RequestBuilder, LlmError> {
+/// Construye el prompt ChatML de Qwen3.5 con pensamiento activado a partir de la petición
+/// del harness. Los resultados de herramientas se envuelven en `<tool_response>` para
+/// coincidir con el formato usado al entrenar.
+fn construir_prompt(req: &ChatRequest) -> String {
     let system_text = if req.project.trim().is_empty() {
         req.system.clone()
     } else {
         format!("{}\n\n{}", req.system, req.project)
     };
-    let mut builder = RequestBuilder::new();
+    let mut out = String::new();
     if !system_text.trim().is_empty() {
-        builder = builder.add_message(TextMessageRole::System, system_text);
+        out.push_str("<|im_start|>system\n");
+        out.push_str(system_text.trim());
+        out.push_str("<|im_end|>\n");
     }
     for msg in &req.messages {
         match msg.role {
@@ -675,70 +677,322 @@ fn build_request(req: &ChatRequest) -> Result<RequestBuilder, LlmError> {
                 if text.trim().is_empty() {
                     continue;
                 }
-                builder = builder.add_message(TextMessageRole::User, text);
+                out.push_str("<|im_start|>user\n");
+                out.push_str(text.trim());
+                out.push_str("<|im_end|>\n");
             }
             Role::Assistant => {
-                if msg.tool_calls.is_empty() {
-                    if msg.content.trim().is_empty() {
-                        continue;
-                    }
-                    builder = builder.add_message(TextMessageRole::Assistant, msg.content.clone());
-                } else {
-                    let calls: Vec<ToolCallResponse> = msg
-                        .tool_calls
-                        .iter()
-                        .enumerate()
-                        .map(|(index, call)| ToolCallResponse {
-                            index,
-                            id: call.id.clone(),
-                            tp: ToolCallType::Function,
-                            function: CalledFunction {
-                                name: call.name.clone(),
-                                arguments: call.arguments.clone(),
-                            },
-                        })
-                        .collect();
-                    builder = builder.add_message_with_tool_call(
-                        TextMessageRole::Assistant,
-                        msg.content.clone(),
-                        calls,
-                    );
+                let mut body = String::new();
+                if let Some(reasoning) = msg
+                    .reasoning
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    body.push_str(OPEN_THINK);
+                    body.push('\n');
+                    body.push_str(reasoning);
+                    body.push('\n');
+                    body.push_str(CLOSE_THINK);
+                    body.push_str("\n\n");
                 }
+                let content = msg.content.trim();
+                if !content.is_empty() {
+                    body.push_str(content);
+                }
+                for call in &msg.tool_calls {
+                    let name = serde_json::to_string(&call.name)
+                        .unwrap_or_else(|_| "\"tool\"".to_string());
+                    let arguments = serde_json::from_str::<Value>(&call.arguments)
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|_| "\"\"".to_string());
+                    if !body.is_empty() && !body.ends_with('\n') {
+                        body.push('\n');
+                    }
+                    body.push_str(&format!(
+                        "<tool_call>{{\"name\": {name}, \"arguments\": {arguments}}}</tool_call>"
+                    ));
+                }
+                if body.trim().is_empty() {
+                    continue;
+                }
+                out.push_str("<|im_start|>assistant\n");
+                out.push_str(&body);
+                out.push_str("<|im_end|>\n");
             }
             Role::Tool => {
-                let id = msg
-                    .tool_call_id
-                    .clone()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or_else(|| {
-                        format!("call_{}", msg.tool_name.as_deref().unwrap_or("tool"))
-                    });
-                builder = builder.add_tool_message(msg.content.clone(), id);
+                let name = msg.tool_name.as_deref().unwrap_or("tool");
+                out.push_str("<|im_start|>user\n<tool_response>\n[Resultado de la herramienta `");
+                out.push_str(name);
+                out.push_str("`]\n");
+                out.push_str(msg.content.trim());
+                out.push_str("\n</tool_response><|im_end|>\n");
             }
         }
     }
-    if req.include_tools {
-        let tools = build_tools(&req.disabled_tools, &req.extra_tools);
-        if tools.is_empty() {
-            builder = builder.set_tool_choice(ToolChoice::None);
-        } else {
-            builder = builder.set_tools(tools).set_tool_choice(ToolChoice::Auto);
+    out.push_str("<|im_start|>assistant\n");
+    out.push_str(OPEN_THINK);
+    out.push('\n');
+    out
+}
+
+/// Genera tokens con `llama.cpp` y los envía por el canal como texto UTF-8.
+fn generar_llama(
+    model: Arc<LlamaModel>,
+    prompt: String,
+    max_new_tokens: usize,
+    cancel: CancelFlag,
+    stop: Arc<AtomicBool>,
+    tx: mpsc::UnboundedSender<Result<String, String>>,
+) {
+    let result = (|| -> Result<(), String> {
+        let backend = backend().map_err(|err| clean_error(&err.to_string()))?;
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get() as i32)
+            .unwrap_or(4)
+            .clamp(2, 8);
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(std::num::NonZeroU32::new(LOCAL_CONTEXT_TOKENS))
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads);
+        let mut ctx = model
+            .new_context(backend, ctx_params)
+            .map_err(|err| clean_error(&err.to_string()))?;
+        let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
+        let n_ctx = ctx.n_ctx() as usize;
+        if tokens.len() >= n_ctx {
+            return Err(format!(
+                "la conversación supera el contexto del modelo local ({n_ctx} tokens); compacta o acorta el mensaje"
+            ));
         }
-    } else {
-        builder = builder.set_tool_choice(ToolChoice::None);
+        let max_new = max_new_tokens
+            .min(n_ctx.saturating_sub(tokens.len()))
+            .max(1);
+
+        let mut batch = LlamaBatch::new(PROMPT_BATCH_TOKENS, 1);
+        let total = tokens.len();
+        for (chunk_idx, chunk) in tokens.chunks(PROMPT_BATCH_TOKENS).enumerate() {
+            if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            batch.clear();
+            for (j, token) in chunk.iter().enumerate() {
+                let pos = chunk_idx * PROMPT_BATCH_TOKENS + j;
+                let is_last = pos == total - 1;
+                batch
+                    .add(*token, pos as i32, &[0], is_last)
+                    .map_err(|err| clean_error(&err.to_string()))?;
+            }
+            ctx.decode(&mut batch)
+                .map_err(|err| format!("llama.cpp decode: {}", clean_error(&err.to_string())))?;
+        }
+
+        let mut sampler = LlamaSampler::chain_simple([
+            LlamaSampler::penalties(model.n_vocab(), 256, 1.0, 0.0, 1.5),
+            LlamaSampler::top_k(20),
+            LlamaSampler::top_p(0.95, 1),
+            LlamaSampler::min_p(0.0, 1),
+            LlamaSampler::temp(0.6),
+            LlamaSampler::dist(0x4b49_5453),
+        ]);
+        let mut pos = total;
+        let mut pending: Vec<u8> = Vec::new();
+        for _ in 0..max_new {
+            if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let token = sampler.sample(&ctx, batch.n_tokens() - 1);
+            sampler.accept(token);
+            if model.vocab().is_eog(token) {
+                break;
+            }
+            pending.extend_from_slice(&model.vocab().token_to_piece(token, true, None));
+            loop {
+                match std::str::from_utf8(&pending) {
+                    Ok(text) => {
+                        if !text.is_empty() && tx.send(Ok(text.to_string())).is_err() {
+                            return Ok(());
+                        }
+                        pending.clear();
+                        break;
+                    }
+                    Err(err) => {
+                        let valid = err.valid_up_to();
+                        if valid > 0 {
+                            let text =
+                                std::str::from_utf8(&pending[..valid]).unwrap_or("").to_string();
+                            pending.drain(..valid);
+                            if !text.is_empty() && tx.send(Ok(text)).is_err() {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                        if let Some(len) = err.error_len() {
+                            pending.drain(..len);
+                            if tx.send(Ok("\u{FFFD}".to_string())).is_err() {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            if cancel.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            batch.clear();
+            batch
+                .add(token, pos as i32, &[0], true)
+                .map_err(|err| clean_error(&err.to_string()))?;
+            pos += 1;
+            ctx.decode(&mut batch)
+                .map_err(|err| format!("llama.cpp decode: {}", clean_error(&err.to_string())))?;
+        }
+        if !pending.is_empty() {
+            let text = String::from_utf8_lossy(&pending).into_owned();
+            let _ = tx.send(Ok(text));
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = tx.send(Err(err));
     }
-    // Anti-bucle del pensamiento: presencia alta + temperatura/top_p moderados.
-    // Qwen3.5 Small (0.8B) trae el modo pensamiento DESACTIVADO por defecto: se activa
-    // explícitamente (`enable_thinking = true`) para que el freno de 300 tokens en  thinking
-    // tenga efecto. Top-k 20 y min-p 0.0 son los valores recomendados por Unsloth para Qwen3.5.
-    Ok(builder
-        .enable_thinking(true)
-        .set_sampler_temperature(0.6)
-        .set_sampler_topp(0.95)
-        .set_sampler_topk(20)
-        .set_sampler_minp(0.0)
-        .set_sampler_presence_penalty(1.5)
-        .set_sampler_max_len(req.max_tokens.clamp(256, 8192) as usize))
+}
+
+/// Ejecuta un turno contra el modelo local (llama.cpp) con streaming y herramientas.
+///
+/// Firma compatible con el bucle del motor: emite `StreamEvent` (texto, razonamiento,
+/// tool calls) y `LocalProgress` (descarga/carga) mientras corre en la tarea del turno.
+pub async fn stream_local<F>(
+    req: &ChatRequest,
+    cancel: &CancelFlag,
+    on_event: &mut F,
+    on_progress: &mut (dyn FnMut(LocalProgress) + Send),
+) -> Result<StreamOutcome, LlmError>
+where
+    F: FnMut(StreamEvent) + Send,
+{
+    if cancel.load(Ordering::Relaxed) {
+        return Err(LlmError::Cancelled);
+    }
+    let model = match ensure_model(cancel, on_progress).await {
+        Ok(model) => model,
+        Err(err) => {
+            if !matches!(err, LlmError::Cancelled) {
+                on_progress(LocalProgress {
+                    phase: LocalModelPhase::Error,
+                    bytes: 0,
+                    total: 0,
+                    message: Some(clean_error(&err.to_string())),
+                });
+            }
+            return Err(err);
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(LlmError::Cancelled);
+    }
+    let prompt = construir_prompt(req);
+    let max_new = req.max_tokens.clamp(64, 4096) as usize;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel::<Result<String, String>>();
+    let cancel_bg = cancel.clone();
+    let stop_bg = stop.clone();
+    tokio::task::spawn_blocking(move || {
+        generar_llama(model, prompt, max_new, cancel_bg, stop_bg, tx);
+    });
+
+    let outcome = StreamOutcome::default();
+    let mut filter = ThinkFilter::default();
+    let mut tool_tags = ToolTagExtractor::default();
+    let mut emit_filtered = |event: StreamEvent| match event {
+        StreamEvent::TextDelta(text) => tool_tags.push_text(&text, on_event),
+        StreamEvent::Done => {
+            tool_tags.finish(on_event);
+            on_event(StreamEvent::Done);
+        }
+        other => {
+            tool_tags.flush_text(on_event);
+            if matches!(other, StreamEvent::ToolCallDelta { .. }) {
+                tool_tags.structured_seen = true;
+            }
+            on_event(other);
+        }
+    };
+    // El prompt ya termina con el bloque de pensamiento abierto (`OPEN_THINK\n`), así que
+    // la generación empieza directamente con el razonamiento; lo abrimos en el filtro para
+    // que aplique el presupuesto de 300 tokens y lo entregue como bloque `…`.
+    filter.push_text(OPEN_THINK, &mut emit_filtered);
+
+    while let Some(item) = rx.recv().await {
+        if cancel.load(Ordering::Relaxed) {
+            stop.store(true, Ordering::Relaxed);
+            return Err(LlmError::Cancelled);
+        }
+        match item {
+            Ok(text) => {
+                filter.push_text(&text, &mut emit_filtered);
+                if filter.aborted() {
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+            Err(err) => {
+                stop.store(true, Ordering::Relaxed);
+                filter.finish(&mut emit_filtered);
+                emit_filtered(StreamEvent::Done);
+                return Err(LlmError::Protocol(clean_error(&err)));
+            }
+        }
+    }
+    filter.finish(&mut emit_filtered);
+    emit_filtered(StreamEvent::Done);
+    Ok(outcome)
+}
+
+/// Instalación silenciosa de Kitsune 1.0 0.8B en Kitsune Power: descarga el GGUF con
+/// progreso y lo carga en memoria, de forma idempotente y serializada. Se lanza al elegir
+/// el modelo local (también si se omitió la guía o si hay una API configurada).
+pub async fn warm_up(on_progress: &mut (dyn FnMut(LocalProgress) + Send)) -> Result<(), LlmError> {
+    if WARM_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _guard = WarmGuard;
+    let cancel = Arc::new(AtomicBool::new(false));
+    match ensure_model(&cancel, on_progress).await {
+        Ok(_model) => {
+            on_progress(LocalProgress {
+                phase: LocalModelPhase::Ready,
+                bytes: 0,
+                total: 0,
+                message: Some(format!(
+                    "Kitsune Power listo · Kitsune 1.0 0.8B ({})",
+                    device_label()
+                )),
+            });
+            Ok(())
+        }
+        Err(err) => {
+            if !matches!(err, LlmError::Cancelled) {
+                on_progress(LocalProgress {
+                    phase: LocalModelPhase::Error,
+                    bytes: 0,
+                    total: 0,
+                    message: Some(clean_error(&err.to_string())),
+                });
+            }
+            Err(err)
+        }
+    }
+}
+
+struct WarmGuard;
+
+impl Drop for WarmGuard {
+    fn drop(&mut self) {
+        WARM_IN_FLIGHT.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Longitud (en bytes) del sufijo de `text` que podría ser el prefijo de `tag`.
@@ -1020,171 +1274,6 @@ impl ToolTagExtractor {
         } else {
             self.queued.clear();
         }
-    }
-}
-
-fn map_usage(usage: &Usage) -> TokenUsage {
-    TokenUsage {
-        input_uncached_tokens: usage.prompt_tokens as u64,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-        completion_tokens: usage.completion_tokens as u64,
-    }
-}
-
-/// Ejecuta un turno contra el modelo local (mistralrs) con streaming y herramientas.
-///
-/// Firma compatible con el bucle del motor: emite `StreamEvent` (texto, razonamiento,
-/// tool calls, uso) y `LocalProgress` (descarga/carga) mientras corre en la tarea del turno.
-pub async fn stream_local<F>(
-    req: &ChatRequest,
-    cancel: &CancelFlag,
-    on_event: &mut F,
-    on_progress: &mut (dyn FnMut(LocalProgress) + Send),
-) -> Result<StreamOutcome, LlmError>
-where
-    F: FnMut(StreamEvent) + Send,
-{
-    if cancel.load(Ordering::Relaxed) {
-        return Err(LlmError::Cancelled);
-    }
-    let model = match ensure_model(cancel, on_progress).await {
-        Ok(model) => model,
-        Err(err) => {
-            if !matches!(err, LlmError::Cancelled) {
-                on_progress(LocalProgress {
-                    phase: LocalModelPhase::Error,
-                    bytes: 0,
-                    total: 0,
-                    message: Some(clean_error(&err.to_string())),
-                });
-            }
-            return Err(err);
-        }
-    };
-    if cancel.load(Ordering::Relaxed) {
-        return Err(LlmError::Cancelled);
-    }
-    let request = build_request(req)?;
-    let mut stream = match model.stream_chat_request(request).await {
-        Ok(stream) => stream,
-        Err(err) => {
-            let err = map_err(err);
-            on_progress(LocalProgress {
-                phase: LocalModelPhase::Error,
-                bytes: 0,
-                total: 0,
-                message: Some(clean_error(&err.to_string())),
-            });
-            return Err(err);
-        }
-    };
-    let mut outcome = StreamOutcome::default();
-    let mut filter = ThinkFilter::default();
-    let mut tool_tags = ToolTagExtractor::default();
-    let mut emit_filtered = |event: StreamEvent| match event {
-        StreamEvent::TextDelta(text) => tool_tags.push_text(&text, on_event),
-        StreamEvent::Done => {
-            tool_tags.finish(on_event);
-            on_event(StreamEvent::Done);
-        }
-        other => {
-            tool_tags.flush_text(on_event);
-            if matches!(other, StreamEvent::ToolCallDelta { .. }) {
-                tool_tags.structured_seen = true;
-            }
-            on_event(other);
-        }
-    };
-
-    while let Some(item) = stream.next().await {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(LlmError::Cancelled);
-        }
-        match item {
-            Response::Chunk(chunk) => {
-                for choice in &chunk.choices {
-                    if let Some(text) = choice.delta.content.as_deref()
-                        && !text.is_empty()
-                    {
-                        filter.push_text(text, &mut emit_filtered);
-                    }
-                    if let Some(reasoning) = choice.delta.reasoning_content.as_deref()
-                        && !reasoning.is_empty()
-                    {
-                        filter.push_reasoning(reasoning, &mut emit_filtered);
-                    }
-                    if let Some(calls) = &choice.delta.tool_calls {
-                        for call in calls {
-                            emit_filtered(StreamEvent::ToolCallDelta {
-                                index: call.index,
-                                id: (!call.id.is_empty()).then(|| call.id.clone()),
-                                name: (!call.function.name.is_empty())
-                                    .then(|| call.function.name.clone()),
-                                arguments_delta: call.function.arguments.clone(),
-                            });
-                        }
-                    }
-                }
-                if let Some(usage) = &chunk.usage {
-                    let mapped = map_usage(usage);
-                    outcome.usage = mapped.clone();
-                    outcome.saw_usage = true;
-                    emit_filtered(StreamEvent::Usage(mapped));
-                }
-            }
-            Response::Done(response) => {
-                let mapped = map_usage(&response.usage);
-                outcome.usage = mapped.clone();
-                outcome.saw_usage = true;
-                emit_filtered(StreamEvent::Usage(mapped));
-            }
-            Response::ModelError(message, _) => {
-                filter.finish(&mut emit_filtered);
-                emit_filtered(StreamEvent::Done);
-                return Err(LlmError::Protocol(clean_error(&message)));
-            }
-            Response::InternalError(error) | Response::ValidationError(error) => {
-                filter.finish(&mut emit_filtered);
-                emit_filtered(StreamEvent::Done);
-                return Err(LlmError::Network(clean_error(&error.to_string())));
-            }
-            _ => {}
-        }
-        if filter.aborted() {
-            break;
-        }
-    }
-    filter.finish(&mut emit_filtered);
-    emit_filtered(StreamEvent::Done);
-    Ok(outcome)
-}
-
-/// Instalación silenciosa de Kitsune 1.0 0.8B en Kitsune Power: descarga el GGUF con
-/// progreso (tamaño total y avance) y lo carga en memoria, de forma idempotente y
-/// serializada. Se lanza al elegir el modelo local (también si se omitió la guía o si
-/// hay una API configurada y el usuario quiere probar Kitsune Power).
-pub async fn warm_up(on_progress: &mut (dyn FnMut(LocalProgress) + Send)) -> Result<(), LlmError> {
-    if WARM_IN_FLIGHT.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-    let _guard = WarmGuard;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _model = ensure_model(&cancel, on_progress).await?;
-    on_progress(LocalProgress {
-        phase: LocalModelPhase::Ready,
-        bytes: 0,
-        total: 0,
-        message: Some("Kitsune Power listo · Kitsune 1.0 0.8B".to_string()),
-    });
-    Ok(())
-}
-
-struct WarmGuard;
-
-impl Drop for WarmGuard {
-    fn drop(&mut self) {
-        WARM_IN_FLIGHT.store(false, Ordering::SeqCst);
     }
 }
 

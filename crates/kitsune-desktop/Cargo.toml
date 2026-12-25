@@ -21,20 +21,15 @@ sha2.workspace = true
 async-channel = "2"
 futures = "0.3"
 regex = "1"
-# Motor LLM local nativo (GGUF + descarga HF). Build por defecto 100% Rust/CPU;
-# las features `gpu-cuda` / `gpu-metal` activan la GPU (requieren toolchain nativo).
-mistralrs = "0.8.1"
-# mistralrs-core 0.8.1 pide tokenizers con default-features=false; el motor regex
-# `fancy-regex` debe activarse por unificación de features para que compile.
-tokenizers = { version = "0.21.4", default-features = false, features = ["fancy-regex"] }
-# mistralrs-core 0.8.1 usa tokenizers 0.21; toktrie 1.10+ saltó a tokenizers 0.23
-# (tipos incompatibles). Se fija la última 1.9.x compatible.
-toktrie_hf_tokenizers = "=1.9.1"
+# Motor LLM local nativo (llama.cpp embebido + GGUF + descarga HF). Build por defecto CPU;
+# las features `gpu-cuda` / `gpu-metal` / `gpu-vulkan` activan GPU (requieren toolchain nativo).
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["openmp"] }
 
 [features]
 default = []
-gpu-cuda = ["mistralrs/cuda"]
-gpu-metal = ["mistralrs/metal"]
+gpu-cuda = ["llama-cpp-2/cuda"]
+gpu-metal = ["llama-cpp-2/metal"]
+gpu-vulkan = ["llama-cpp-2/vulkan"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
