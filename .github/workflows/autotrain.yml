@@ -1,7 +1,11 @@
 name: autotrain-flywheel
 
 # Fábrica semanal del Data Flywheel: Kaggle aporta la GPU (T4) y ejecuta el kernel
-# `TU_USUARIO/kitsune-flywheel-weekly` (deduplicar → entrenar Unsloth → publicar GGUF).
+# indicado en la variable de repositorio `KAGGLE_KERNEL` (`usuario/kernel`).
+# Configura en Settings → Secrets and variables → Actions:
+#   - variable  KAGGLE_KERNEL   (p. ej. tu_usuario/kitsune-flywheel-weekly)
+#   - secreto   KAGGLE_API_TOKEN (token KGAT_… de Kaggle → Settings → API Tokens)
+# Sin la variable KAGGLE_KERNEL el job se omite (no falla en forks ni clones).
 on:
   schedule:
     # Todos los domingos a las 03:00 UTC.
@@ -16,12 +20,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Sustituye TU_USUARIO por tu usuario de Kaggle (o define la variable KAGGLE_KERNEL).
-  KAGGLE_KERNEL: TU_USUARIO/kitsune-flywheel-weekly
+  KAGGLE_KERNEL: ${{ vars.KAGGLE_KERNEL }}
 
 jobs:
   lanzar-kaggle:
     name: Entrenar Kitsune 1.0 0.8B en Kaggle (GPU)
+    if: vars.KAGGLE_KERNEL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:

@@ -46,7 +46,7 @@ El cliente solo envía si el usuario mantiene activo **Ajustes → Preferencias 
 | Repo público del GGUF | `TU_USUARIO/Kitsune-1.0-0.8B-GGUF` | `HF_MODEL_REPO` y clientes `KITSUNE_MODEL_REPO` |
 | URL del Worker | `https://kitsune-flywheel.TU_SUBDOMINIO.workers.dev/` | clientes `KITSUNE_FLYWHEEL_ENDPOINT` |
 | Token compartido Worker↔clientes | aleatorio largo | secreto `FLYWHEEL_TOKEN` del Worker y `KITSUNE_FLYWHEEL_TOKEN` en clientes |
-| Usuario de Kaggle | `TU_USUARIO` | `brain-pipeline/kaggle/kernel-metadata.json` y workflow `KAGGLE_KERNEL` |
+| Usuario de Kaggle | `TU_USUARIO` | `brain-pipeline/kaggle/kernel-metadata.json` y variable de repo `KAGGLE_KERNEL` |
 
 Los tokens nunca se guardan en el repositorio: van en secretos (Cloudflare, Kaggle, GitHub)
 o en variables de entorno de tu máquina. El cliente no envía nada mientras
@@ -86,8 +86,9 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
    otros workflows.
 4. Programación semanal: en Kaggle, **Save Version → Save & Run All (Commit)** y **Schedule**
    (semanal, GPU T4 x2, Internet); o deja que `.github/workflows/autotrain.yml` lo lance cada
-   domingo a las 03:00 UTC con `kaggle kernels push -p brain-pipeline/kaggle` (sustituye
-   `TU_USUARIO` en `KAGGLE_KERNEL`). Kaggle exige teléfono verificado y cierta antigüedad de
+   domingo a las 03:00 UTC con `kaggle kernels push -p brain-pipeline/kaggle`: define la
+   variable de repositorio `KAGGLE_KERNEL` (p. ej. `TU_USUARIO/kitsune-flywheel-weekly`) y el
+   secreto `KAGGLE_API_TOKEN`; sin la variable el job se omite. Kaggle exige teléfono verificado y cierta antigüedad de
    cuenta para ejecutar notebooks; si responde «Your account is too new to run notebooks»,
    espera la ventana de activación o usa otra cuenta/runner GPU.
 5. Tras el primer GGUF publicado, los clientes pueden apuntar al repo comunitario con
