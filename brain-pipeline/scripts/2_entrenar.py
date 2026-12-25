@@ -350,7 +350,7 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
 
     metodos = [m.strip() for m in env("GGUF_METHODS", "q4_k_m,UD-Q4_K_XL").split(",") if m.strip()]
     ggufs, metodo = exportar_gguf(model, tokenizer, out_dir, metodos)
-    nombre_gguf = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf")
+    nombre_gguf = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-Q4_K_M.gguf")
     destinos = publicar_ggufs(ggufs, out_dir, nombre_gguf)
     shutil.rmtree(out_dir / "export", ignore_errors=True)
 
@@ -395,6 +395,33 @@ def main() -> None:
 
     nuevas = cargar_limpias(nuevas_path, args.max_think_chars)
     base = cargar_limpias(base_path, args.max_think_chars)
+    min_nuevas = int(env("MIN_NUEVAS", "1000"))
+    forzar = (env("FORZAR_ENTRENAMIENTO", "0") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "si",
+        "sí",
+    }
+    if nuevas and len(nuevas) < min_nuevas and not forzar:
+        motivo = (
+            f"solo {len(nuevas)} trayectorias nuevas (< mínimo {min_nuevas}); "
+            "se conserva el inbox para acumular en la próxima semana"
+        )
+        guardar_json(
+            DATA / "entrenamiento.json",
+            {
+                "entrenado": False,
+                "fecha": ahora_utc(),
+                "motivo": motivo,
+                "n_nuevas": len(nuevas),
+                "n_base": 0,
+                "min_nuevas": min_nuevas,
+            },
+        )
+        publicar_github_output(entrenado="0")
+        print(f"[2/3] {motivo}. No se entrena todavía.", flush=True)
+        return
     mezcla, n_base = mezclar(nuevas, base, proporcion_base, args.seed)
     if not mezcla:
         guardar_json(

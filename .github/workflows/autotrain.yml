@@ -3,14 +3,19 @@ name: autotrain-flywheel
 # Fábrica semanal del Data Flywheel: Kaggle aporta la GPU (T4) y ejecuta el kernel
 # indicado en la variable de repositorio `KAGGLE_KERNEL` (`usuario/kernel`).
 # Configura en Settings → Secrets and variables → Actions:
-#   - variable  KAGGLE_KERNEL   (p. ej. tu_usuario/kitsune-flywheel-weekly)
-#   - secreto   KAGGLE_API_TOKEN (token KGAT_… de Kaggle → Settings → API Tokens)
-# Sin la variable KAGGLE_KERNEL el job se omite (no falla en forks ni clones).
+#   - variables KAGGLE_KERNEL, HF_DATASET_REPO, HF_MODEL_REPO
+#   - secretos  KAGGLE_API_TOKEN (token KGAT de Kaggle), HF_TOKEN (escritura HF)
+# Sin `KAGGLE_KERNEL` el job se omite (no falla en forks ni clones).
 on:
   schedule:
     # Todos los domingos a las 03:00 UTC.
     - cron: "0 3 * * 0"
   workflow_dispatch:
+    inputs:
+      forzar:
+        description: "Entrenar aunque no se alcancen las 1000 trayectorias nuevas (mejora crítica)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,13 +26,15 @@ concurrency:
 
 env:
   KAGGLE_KERNEL: ${{ vars.KAGGLE_KERNEL }}
+  HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO }}
+  HF_MODEL_REPO: ${{ vars.HF_MODEL_REPO }}
 
 jobs:
   lanzar-kaggle:
     name: Entrenar Kitsune 1.0 0.8B en Kaggle (GPU)
     if: vars.KAGGLE_KERNEL != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
@@ -36,21 +43,73 @@ jobs:
           python-version: "3.11"
 
       - name: Instalar Kaggle CLI
-        run: pip install "kaggle>=1.8"
+        run: python -m pip install --quiet "kaggle>=1.8"
 
-      - name: Subir el runner y lanzar el kernel en Kaggle
+      - name: Generar kernel privado y lanzarlo en Kaggle
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          FORZAR: ${{ inputs.forzar && '1' || '0' }}
         run: |
           test -n "$KAGGLE_API_TOKEN" || { echo "::error::Falta el secreto KAGGLE_API_TOKEN (token KGAT de Kaggle)"; exit 1; }
-          kaggle kernels push -p brain-pipeline/kaggle
+          test -n "$HF_TOKEN" || { echo "::error::Falta el secreto HF_TOKEN"; exit 1; }
+          test -n "$HF_DATASET_REPO" || { echo "::error::Falta la variable HF_DATASET_REPO"; exit 1; }
+          test -n "$HF_MODEL_REPO" || { echo "::error::Falta la variable HF_MODEL_REPO"; exit 1; }
+          mkdir -p "$HOME/.kaggle"
+          printf '%s' "$KAGGLE_API_TOKEN" > "$HOME/.kaggle/access_token"
+          chmod 600 "$HOME/.kaggle/access_token"
+          python - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          kernel = os.environ["KAGGLE_KERNEL"].strip()
+          dataset = os.environ["HF_DATASET_REPO"].strip()
+          model = os.environ["HF_MODEL_REPO"].strip()
+          token = os.environ["HF_TOKEN"].strip()
+          forzar = os.environ.get("FORZAR", "0") == "1"
+
+          src = pathlib.Path("brain-pipeline/kaggle/kaggle_train.py").read_text(encoding="utf-8")
+          src = src.replace('"TU_USUARIO/kitsune-flywheel"', json.dumps(dataset))
+          src = src.replace('"TU_USUARIO/Kitsune-1.0-0.8B-GGUF"', json.dumps(model))
+          # El token y el flag solo se incrustan en la versión privada que se sube a Kaggle;
+          # nunca se escriben en el repositorio ni en los logs.
+          inject = "from __future__ import annotations\nimport os as _os\n"
+          inject += "_os.environ['HF_TOKEN'] = " + repr(token) + "\n"
+          if forzar:
+              inject += "_os.environ['FORZAR_ENTRENAMIENTO'] = '1'\n"
+          src = src.replace("from __future__ import annotations\n", inject, 1)
+          compile(src, "kaggle_train.py", "exec")
+
+          out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "kitsune-kernel"
+          out.mkdir(parents=True, exist_ok=True)
+          (out / "kaggle_train.py").write_text(src, encoding="utf-8")
+          meta = {
+              "id": kernel,
+              "title": "Kitsune Flywheel Weekly",
+              "code_file": "kaggle_train.py",
+              "language": "python",
+              "kernel_type": "script",
+              "is_private": True,
+              "enable_gpu": True,
+              "enable_tpu": False,
+              "enable_internet": True,
+              "dataset_sources": [],
+              "competition_sources": [],
+              "kernel_sources": [],
+              "model_sources": [],
+          }
+          (out / "kernel-metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(f"Kernel preparado: {kernel} | dataset: {dataset} | modelo: {model} | forzar: {forzar}")
+          PY
+          python -m kaggle kernels push -p "$RUNNER_TEMP/kitsune-kernel" --accelerator NvidiaTeslaT4
 
       - name: Esperar a que termine el entrenamiento
         env:
-          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_KERNEL: ${{ vars.KAGGLE_KERNEL }}
         run: |
-          for i in $(seq 1 90); do
-            out=$(kaggle kernels status "$KAGGLE_KERNEL" 2>&1 || true)
+          for i in $(seq 1 300); do
+            out=$(python -m kaggle kernels status "$KAGGLE_KERNEL" 2>&1 || true)
             echo "$out"
             low=$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')
             if printf '%s' "$low" | grep -qE 'complete|completed|success'; then
@@ -59,7 +118,7 @@ jobs:
             fi
             if printf '%s' "$low" | grep -qE 'error|failed|cancel'; then
               echo "::error::El kernel de Kaggle terminó con error"
-              kaggle kernels output "$KAGGLE_KERNEL" || true
+              python -m kaggle kernels output "$KAGGLE_KERNEL" || true
               exit 1
             fi
             sleep 30

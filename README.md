@@ -178,10 +178,12 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   y carga en segundo plano sin bloquear la UI. La barra superior y Ajustes → Preferencias
   muestran el estimado (`Kitsune 1.0 · 559 MB` al inicio, luego `42% · ~2 min`), y al terminar
   aparece el aviso «Kitsune Power listo». Se descarga la base limpia
-  `Qwen3.5-0.8B-UD-Q4_K_XL.gguf` (~559 MB) desde `unsloth/Qwen3.5-0.8B-GGUF` y se cachea en
-  `<state_dir>/models/` bajo la identidad Kitsune 1.0 0.8B. Si se define `KITSUNE_MODEL_REPO`
-  (repo comunitario del Flywheel), usa `Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf` y lo actualiza solo
-  cuando cambia la revisión `main` de Hugging Face (comprobación cada 6 h).
+  `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde `unsloth/Qwen3.5-0.8B-GGUF` y se cachea en
+  `<state_dir>/models/` bajo la identidad Kitsune 1.0 0.8B. Se usa `Q4_K_M` estándar porque el
+  cargador GGUF de `mistralrs`/candle no soporta los tensores `IQ4_XS` de `UD-Q4_K_XL`. Si se
+  define `KITSUNE_MODEL_REPO` (repo comunitario del Flywheel), usa
+  `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza solo cuando cambia la revisión `main` de
+  Hugging Face (comprobación cada 6 h).
 - **GPU/CPU silencioso**: detecta NVIDIA (`C:\Windows\System32\nvcuda.dll` / `libcuda.so`) o
   Apple Metal; por defecto el binario es CPU multihilo (rayon). Para GPU:
   `cargo build -p kitsune-desktop --features gpu-cuda` (requiere CUDA Toolkit + MSVC) o
@@ -204,12 +206,15 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   Cloudflare (<60 líneas) → dataset privado de Hugging Face → `1_deduplicar.py` (SHA-256 +
   similitud semántica >85% con `all-MiniLM-L6-v2`) → `2_entrenar.py` (70% nuevas + 30%
   `data/base_curada.jsonl`, Unsloth desde `unsloth/Qwen3.5-0.8B`, LoRA 16-bit (recomendado para Qwen3.5, fallback 4-bit), 1 época, GGUF
-  `q4_k_m`/`UD-Q4_K_XL`; evalúa antes/después con `evaluar.py`) → `3_publicar.py` al repo
+  `q4_k_m` (compatible con `mistralrs`; `UD-Q4_K_XL` usa `IQ4_XS` y no carga en candle);
+  evalúa antes/después con `evaluar.py`) → `3_publicar.py` al repo
   público del modelo (`HF_MODEL_REPO`). La GPU la aporta Kaggle
   (`brain-pipeline/kaggle/kaggle_train.py`, T4 x2 + Unsloth) y el workflow semanal lo lanza
   con `kaggle kernels push`; también se puede programar desde Kaggle. El seed inicial
   (`seed_10k.jsonl` = 7.000 nuevas; `base_curada_3k.jsonl` = 3.000 base) se genera con
   `brain-pipeline/scripts/generar_seed_10k.py` y se usa directamente en modo seed.
+  **Umbral semanal**: solo entrena si el inbox produce ≥ **1.000 trayectorias nuevas únicas**
+  (si no, conserva el inbox para acumular; `FORZAR_ENTRENAMIENTO=1` permite una mejora crítica).
   **Versionado SemVer**: la base es `1.0.0`; cada entrenamiento publicado sube **MINOR**
   (`x.y.0`) si `score_global` mejora ≥5 pts, **PATCH** (`x.y.z`) si la mejora es menor, y
   **MAJOR** solo para cambios incompatibles (`MODEL_VERSION_BUMP=major`). La versión queda en

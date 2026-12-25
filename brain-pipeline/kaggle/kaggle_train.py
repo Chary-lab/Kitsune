@@ -30,7 +30,16 @@ from pathlib import Path
 DATASET_REPO = os.environ.get("HF_DATASET_REPO", "").strip() or "TU_USUARIO/kitsune-flywheel"
 MODEL_REPO = os.environ.get("HF_MODEL_REPO", "").strip() or "TU_USUARIO/Kitsune-1.0-0.8B-GGUF"
 BASE_MODEL = os.environ.get("BASE_MODEL", "unsloth/Qwen3.5-0.8B")
-NOMBRE_GGUF = "Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf"
+NOMBRE_GGUF = "Kitsune-1.0-0.8B-Q4_K_M.gguf"
+# Mínimo de trayectorias nuevas únicas para entrenar en modo semanal (Unsloth recomienda
+# >1.000 filas para resultados óptimos). Si no se alcanza, el inbox queda intacto y se
+# acumula para la próxima semana.
+MIN_NUEVAS = int(os.environ.get("MIN_NUEVAS", "1000"))
+# Override manual para mejoras críticas: permite entrenar con menos de MIN_NUEVAS.
+FORZAR_ENTRENAMIENTO = os.environ.get("FORZAR_ENTRENAMIENTO", "0").strip().lower() in {"1", "true", "yes", "si", "sí"}
+# El modo seed (10k beta) requiere activarlo explícitamente; nunca debe activarse solo
+# en las corridas semanales aunque los archivos seed sigan en el dataset.
+SEED_MODE = os.environ.get("KITSUNE_SEED_MODE", "0").strip().lower() in {"1", "true", "yes", "si", "sí"}
 SCRIPTS = ["comun.py", "1_deduplicar.py", "2_entrenar.py", "3_publicar.py", "evaluar.py"]
 
 
@@ -98,19 +107,15 @@ def main() -> None:
     if raw.exists():
         shutil.rmtree(raw)
     log("Descargando scripts, dataset semilla y evaluación desde el dataset privado…")
+    patrones = ["base_curada.jsonl", "base_curada_3k.jsonl", "eval_set.jsonl", "state/**", "pipeline/**"]
+    if SEED_MODE:
+        patrones.append("seed_10k.jsonl")
     snapshot_download(
         repo_id=DATASET_REPO,
         repo_type="dataset",
         local_dir=str(raw),
         token=token,
-        allow_patterns=[
-            "base_curada.jsonl",
-            "base_curada_3k.jsonl",
-            "seed_10k.jsonl",
-            "eval_set.jsonl",
-            "state/**",
-            "pipeline/**",
-        ],
+        allow_patterns=patrones,
     )
 
     work = Path("/kaggle/temp/kitsune-brain")
@@ -138,7 +143,15 @@ def main() -> None:
     seed_10k = raw / "seed_10k.jsonl"
     base_3k = raw / "base_curada_3k.jsonl"
     eval_set = raw / "eval_set.jsonl"
-    seed_mode = seed_10k.is_file() and seed_10k.stat().st_size > 0 and base_3k.is_file() and base_3k.stat().st_size > 0
+    seed_mode = (
+        SEED_MODE
+        and seed_10k.is_file()
+        and seed_10k.stat().st_size > 0
+        and base_3k.is_file()
+        and base_3k.stat().st_size > 0
+    )
+    if SEED_MODE and not seed_mode:
+        log("Aviso: KITSUNE_SEED_MODE=1 pero faltan seed_10k.jsonl/base_curada_3k.jsonl; se usa modo semanal.")
 
     out_dir = Path("/kaggle/temp/kitsune-out")
     if out_dir.exists():
@@ -152,6 +165,8 @@ def main() -> None:
             "BASE_MODEL": BASE_MODEL,
             "OUT_DIR": str(out_dir),
             "NOMBRE_GGUF": NOMBRE_GGUF,
+            "MIN_NUEVAS": str(MIN_NUEVAS),
+            "FORZAR_ENTRENAMIENTO": "1" if FORZAR_ENTRENAMIENTO else "0",
             "TOKENIZERS_PARALLELISM": "false",
             "PYTHONUNBUFFERED": "1",
         }
@@ -186,9 +201,10 @@ def main() -> None:
         }
         log("Modo seed: " + json.dumps(report, ensure_ascii=False))
     else:
-        base = raw / "base_curada.jsonl"
+        # Base curada preferente: las 3k curadas si están; si no, la base histórica.
+        base = base_3k if base_3k.is_file() and base_3k.stat().st_size > 0 else raw / "base_curada.jsonl"
         if not base.is_file():
-            raise SystemExit("Falta base_curada.jsonl (o seed_10k.jsonl + base_curada_3k.jsonl) en el dataset.")
+            raise SystemExit("Falta base_curada_3k.jsonl o base_curada.jsonl en el dataset.")
         shutil.copy2(base, work / "data" / "base_curada.jsonl")
         env["BASE_CURADA"] = str(work / "data" / "base_curada.jsonl")
         log("Paso 1/3 · Deduplicación (SHA-256 + similitud semántica > 85%)")
@@ -197,15 +213,23 @@ def main() -> None:
         log("Dedup: " + json.dumps(report, ensure_ascii=False))
 
     entrenado = False
-    aceptados = report.get("aceptados", 0)
-    if seed_mode or aceptados > 0:
+    aceptados = int(report.get("aceptados", 0) or 0)
+    if not seed_mode and aceptados == 0:
+        log("Sin trayectorias nuevas únicas: no se entrena esta semana.")
+    elif not seed_mode and aceptados < MIN_NUEVAS and not FORZAR_ENTRENAMIENTO:
+        log(
+            f"Se omite el entrenamiento: {aceptados} trayectorias nuevas < mínimo {MIN_NUEVAS}. "
+            "El inbox se conserva para acumular en la próxima semana."
+        )
+        return
+    else:
+        if not seed_mode and aceptados < MIN_NUEVAS:
+            log(f"Entrenamiento forzado (mejora crítica): {aceptados} trayectorias < mínimo {MIN_NUEVAS}.")
         log("Paso 2/3 · Entrenamiento Unsloth (1 época) + exportación GGUF")
         run([sys.executable, str(work / "scripts" / "2_entrenar.py")], env=env)
         info = json.loads((work / "data" / "entrenamiento.json").read_text(encoding="utf-8"))
         entrenado = bool(info.get("entrenado"))
         log("Entrenamiento: " + json.dumps({k: v for k, v in info.items() if k != "gguf"}, ensure_ascii=False))
-    else:
-        log("Sin trayectorias nuevas únicas: no se entrena esta semana.")
 
     log("Paso 3/3 · Publicación del GGUF y actualización del estado")
     env["ENTRENADO"] = "1" if entrenado else "0"

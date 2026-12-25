@@ -16,8 +16,8 @@ POST NDJSON ──► Cloudflare Worker ──► dataset privado HF (`inbox/…
                      cada domingo 03:00 UTC ▼  .github/workflows/autotrain.yml
                      1_deduplicar.py  → SHA-256 + similitud semántica > 85% (all-MiniLM-L6-v2)
                      2_entrenar.py    → 70% nuevas únicas + 30% base_curada, Unsloth 1 época
-                                        desde `unsloth/Qwen3.5-0.8B` → GGUF `UD-Q4_K_XL`/`q4_k_m`
-                     3_publicar.py    → sube `Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf` a HF,
+                                        desde `unsloth/Qwen3.5-0.8B` → GGUF `q4_k_m` (compatible con mistralrs)
+                     3_publicar.py    → sube `Kitsune-1.0-0.8B-Q4_K_M.gguf` a HF,
                                         actualiza estado y limpia el inbox
                                             │
                                             ▼
@@ -88,14 +88,25 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
    otros workflows.
 4. Programación semanal: en Kaggle, **Save Version → Save & Run All (Commit)** y **Schedule**
    (semanal, GPU T4 x2, Internet); o deja que `.github/workflows/autotrain.yml` lo lance cada
-   domingo a las 03:00 UTC con `kaggle kernels push -p brain-pipeline/kaggle`: define la
-   variable de repositorio `KAGGLE_KERNEL` (p. ej. `TU_USUARIO/kitsune-flywheel-weekly`) y el
-   secreto `KAGGLE_API_TOKEN`; sin la variable el job se omite. Kaggle exige teléfono verificado y cierta antigüedad de
+   domingo a las 03:00 UTC con `kaggle kernels push`: define la variable de repositorio
+   `KAGGLE_KERNEL` (p. ej. `TU_USUARIO/kitsune-flywheel-weekly`), las variables
+   `HF_DATASET_REPO` y `HF_MODEL_REPO`, y los secretos `KAGGLE_API_TOKEN` y `HF_TOKEN`. El
+   workflow genera un kernel privado temporal con el token inyectado (nunca en el repo público),
+   lo comitea y espera a que termine. Sin la variable el job se omite (no falla en forks ni clones).
+   Kaggle exige teléfono verificado y cierta antigüedad de
    cuenta para ejecutar notebooks; si responde «Your account is too new to run notebooks»,
    espera la ventana de activación o usa otra cuenta/runner GPU.
-5. Tras el primer GGUF publicado, los clientes pueden apuntar al repo comunitario con
+5. **Umbral semanal y modo crítico**: el modo semanal solo entrena si hay al menos
+   `MIN_NUEVAS` trayectorias nuevas únicas (por defecto **1000**, el óptimo recomendado por
+   Unsloth es >1000 filas). Si hay menos, el runner no
+   entrena, **no borra el inbox** y devuelve el estado para que los aportes se acumulen hasta la
+   próxima semana. Para una mejora crítica/importante que no pueda esperar, se puede forzar con
+   `FORZAR_ENTRENAMIENTO=1` (o `workflow_dispatch` con `forzar=true`). El seed beta de 10k
+   (`seed_10k.jsonl` + `base_curada_3k.jsonl`) solo se usa con `KITSUNE_SEED_MODE=1`; las
+   corridas semanales usan el inbox y `base_curada_3k.jsonl` como base curada.
+6. Tras el primer GGUF publicado, los clientes pueden apuntar al repo comunitario con
    `KITSUNE_MODEL_REPO=TU_USUARIO/Kitsune-1.0-0.8B-GGUF` (descarga
-   `Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf` y se actualiza al cambiar la revisión `main`).
+   `Kitsune-1.0-0.8B-Q4_K_M.gguf` y se actualiza al cambiar la revisión `main`).
 
 ### Versionado SemVer del modelo
 
@@ -120,14 +131,14 @@ Requisitos por fase: `requirements-dedup.txt`, `requirements-train.txt` (GPU CUD
 
 ```bash
 python brain-pipeline/scripts/1_deduplicar.py   # → data/nuevas_unicas.jsonl + data/estado/
-python brain-pipeline/scripts/2_entrenar.py     # → out/gguf/Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf
+python brain-pipeline/scripts/2_entrenar.py     # → out/gguf/Kitsune-1.0-0.8B-Q4_K_M.gguf
 python brain-pipeline/scripts/3_publicar.py --entrenado
 ```
 
 | Script | Qué hace |
 |---|---|
 | `1_deduplicar.py` | Descarga `inbox/**` y `state/**` del dataset. Descarta duplicados exactos (SHA-256 del JSON canónico, incluida la base curada y lo ya visto) y trayectorias con similitud semántica **> 0.85** (`sentence-transformers/all-MiniLM-L6-v2`, CPU) frente a la base curada, lo ya entrenado y lo aceptado en la tanda. |
-| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback. Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. |
+| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback (el motor local usa `q4_k_m` porque `mistralrs`/candle no soporta `IQ4_XS`). Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. |
 | `3_publicar.py` | Con `--entrenado` (o `ENTRENADO=1`) calcula la nueva versión SemVer, sube el GGUF + `flywheel_meta.json` + `version.json` + model card al repo de modelo; después actualiza `state/…` en el dataset y elimina los `inbox/…` procesados. Sin entrenamiento solo cierra estado e inbox. Si la subida falla, el inbox queda intacto para el reintento. |
 | `evaluar.py` | Benchmark antes/después: llamada a herramienta con JSON válido, acierto de primera herramienta/argumentos, intención de verificar (`exec_shell`/`blood_verify`/`blood_run`), bloque `…` conciso (≤1200 chars) y no regresión en preguntas generales. Generación greedy por lotes en GPU. |
 | `generar_seed_10k.py` | Generador determinista del seed: 7.000 trayectorias nuevas (todas las familias) + 3.000 base curada (familias limpias) + `eval_set.jsonl` (100 código + 12 generales), con validación de esquema/JSON y manifiesto SHA-256. |
@@ -154,6 +165,8 @@ python brain-pipeline/scripts/2_entrenar.py --sin-gpu
 `BASE_CURADA`, `NUEVAS_PATH`, `EVAL_PATH`, `EVAL_BATCH` (8), `EVAL_MAX_NEW_TOKENS` (256),
 `UMBRAL_SEMANTICO` (0.85), `MODELO_EMBEDDINGS`, `MAX_REFERENCIAS`, `NOMBRE_GGUF`,
 `GGUF_METHODS` (`q4_k_m,UD-Q4_K_XL`), `EPOCAS` (1), `MAX_LEN`, `MAX_PASOS` (pruebas de humo),
+`MIN_NUEVAS` (1000), `FORZAR_ENTRENAMIENTO` (`1` para mejora crítica), `KITSUNE_SEED_MODE`
+(`1` solo para la beta seed 10k),
 `MODEL_VERSION_BUMP` (`major`/`minor`/`patch`), `MODEL_VERSION` (`x.y.z` forzada).
 
 ## 6. Esquema de una trayectoria
