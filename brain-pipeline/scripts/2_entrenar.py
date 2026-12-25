@@ -183,8 +183,13 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
         print(f"[2/3] target_modules={objetivos} no válidos ({exc}); usando 'all-linear'.", flush=True)
         model = FastLanguageModel.get_peft_model(model, target_modules="all-linear", **comunes)
 
+    soporta_bf16 = bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
     opciones = dict(
         dataset_text_field="text",
+        # T4 (Turing) no soporta bf16; en Ampere+ se usa bf16.
+        bf16=soporta_bf16,
+        fp16=bool(torch.cuda.is_available() and not soporta_bf16),
+        tf32=soporta_bf16,
         per_device_train_batch_size=int(env("BATCH_SIZE", "2")),
         gradient_accumulation_steps=int(env("GRAD_ACC", "8")),
         warmup_steps=int(env("WARMUP_STEPS", "5")),
