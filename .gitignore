@@ -36,7 +36,12 @@ brain-pipeline/data/nuevas_unicas.jsonl
 brain-pipeline/data/reporte_*.json
 brain-pipeline/data/train_mix.jsonl
 brain-pipeline/data/entrenamiento.json
+brain-pipeline/data/seed_10k.jsonl
+brain-pipeline/data/base_curada_3k.jsonl
+brain-pipeline/data/eval_set.jsonl
+brain-pipeline/data/seed_manifest.json
 brain-pipeline/out/
+**/__pycache__/
 brain-pipeline/__pycache__/
 brain-pipeline/scripts/__pycache__/
 brain-pipeline/worker/node_modules/

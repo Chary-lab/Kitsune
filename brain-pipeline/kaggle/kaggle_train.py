@@ -2,9 +2,14 @@
 
 Ejecuta el ciclo completo dentro de una sesión de Kaggle con Internet y GPU:
   1) descarga scripts/base curada del dataset privado de Hugging Face,
-  2) deduplica los aportes nuevos del inbox,
-  3) entrena Kitsune 1.0 0.8B (70% nuevas únicas + 30% base curada) y exporta GGUF,
+  2) deduplica los aportes nuevos del inbox — o, si el dataset ya contiene el
+     seed curado (`seed_10k.jsonl` + `base_curada_3k.jsonl`), lo usa directamente
+     sin pasar por el dedup del inbox,
+  3) entrena Kitsune 1.0 0.8B (70% nuevas + 30% base) y exporta GGUF,
   4) publica el GGUF en el repo de modelo y actualiza el estado del dataset.
+
+En modo seed evalúa la base antes y después del entrenamiento (`eval_set.jsonl`)
+y sube el reporte comparativo a `reports/eval_reporte_latest.json` del dataset.
 
 El token de Hugging Face se lee del secreto de Kaggle `HF_TOKEN`
 (Add-ons → Secrets) o de la variable de entorno `HF_TOKEN`.
@@ -26,7 +31,7 @@ DATASET_REPO = os.environ.get("HF_DATASET_REPO", "").strip() or "TU_USUARIO/kits
 MODEL_REPO = os.environ.get("HF_MODEL_REPO", "").strip() or "TU_USUARIO/Kitsune-1.0-0.8B-GGUF"
 BASE_MODEL = os.environ.get("BASE_MODEL", "unsloth/Qwen3.5-0.8B")
 NOMBRE_GGUF = "Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf"
-SCRIPTS = ["comun.py", "1_deduplicar.py", "2_entrenar.py", "3_publicar.py"]
+SCRIPTS = ["comun.py", "1_deduplicar.py", "2_entrenar.py", "3_publicar.py", "evaluar.py"]
 
 
 def log(msg: str) -> None:
@@ -87,18 +92,25 @@ def main() -> None:
     ]
     run([sys.executable, "-m", "pip", "install", "-q", *pkgs])
 
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import HfApi, snapshot_download
 
     raw = Path("/kaggle/temp/kitsune-hf")
     if raw.exists():
         shutil.rmtree(raw)
-    log("Descargando scripts y base curada desde el dataset privado…")
+    log("Descargando scripts, dataset semilla y evaluación desde el dataset privado…")
     snapshot_download(
         repo_id=DATASET_REPO,
         repo_type="dataset",
         local_dir=str(raw),
         token=token,
-        allow_patterns=["base_curada.jsonl", "pipeline/**"],
+        allow_patterns=[
+            "base_curada.jsonl",
+            "base_curada_3k.jsonl",
+            "seed_10k.jsonl",
+            "eval_set.jsonl",
+            "state/**",
+            "pipeline/**",
+        ],
     )
 
     work = Path("/kaggle/temp/kitsune-brain")
@@ -107,8 +119,26 @@ def main() -> None:
     (work / "scripts").mkdir(parents=True)
     (work / "data").mkdir(parents=True)
     for name in SCRIPTS:
-        shutil.copy2(raw / "pipeline" / "scripts" / name, work / "scripts" / name)
-    shutil.copy2(raw / "base_curada.jsonl", work / "data" / "base_curada.jsonl")
+        origen = raw / "pipeline" / "scripts" / name
+        if origen.is_file():
+            shutil.copy2(origen, work / "scripts" / name)
+    # Estado remoto autoritativo (incluye version.json para el bump SemVer).
+    estado_remoto = raw / "state"
+    if estado_remoto.is_dir():
+        shutil.copytree(estado_remoto, work / "data" / "estado", dirs_exist_ok=True)
+    version_previa = "1.0.0"
+    version_file = work / "data" / "estado" / "version.json"
+    if version_file.is_file():
+        try:
+            version_previa = json.loads(version_file.read_text(encoding="utf-8")).get("version", "1.0.0")
+        except Exception:  # noqa: BLE001
+            version_previa = "1.0.0"
+    log(f"Versión SemVer previa: {version_previa}")
+
+    seed_10k = raw / "seed_10k.jsonl"
+    base_3k = raw / "base_curada_3k.jsonl"
+    eval_set = raw / "eval_set.jsonl"
+    seed_mode = seed_10k.is_file() and seed_10k.stat().st_size > 0 and base_3k.is_file() and base_3k.stat().st_size > 0
 
     out_dir = Path("/kaggle/temp/kitsune-out")
     if out_dir.exists():
@@ -120,7 +150,6 @@ def main() -> None:
             "HF_DATASET_REPO": DATASET_REPO,
             "HF_MODEL_REPO": MODEL_REPO,
             "BASE_MODEL": BASE_MODEL,
-            "BASE_CURADA": str(work / "data" / "base_curada.jsonl"),
             "OUT_DIR": str(out_dir),
             "NOMBRE_GGUF": NOMBRE_GGUF,
             "TOKENIZERS_PARALLELISM": "false",
@@ -128,13 +157,48 @@ def main() -> None:
         }
     )
 
-    log("Paso 1/3 · Deduplicación (SHA-256 + similitud semántica > 85%)")
-    run([sys.executable, str(work / "scripts" / "1_deduplicar.py")], env=env)
-    report = json.loads((work / "data" / "reporte_dedup.json").read_text(encoding="utf-8"))
-    log("Dedup: " + json.dumps(report, ensure_ascii=False))
+    if seed_mode:
+        shutil.copy2(seed_10k, work / "data" / "seed_10k.jsonl")
+        shutil.copy2(base_3k, work / "data" / "base_curada.jsonl")
+        if eval_set.is_file():
+            shutil.copy2(eval_set, work / "data" / "eval_set.jsonl")
+        env.update(
+            {
+                "NUEVAS_PATH": str(work / "data" / "seed_10k.jsonl"),
+                "BASE_CURADA": str(work / "data" / "base_curada.jsonl"),
+                "MAX_LEN": "2048",
+                "BATCH_SIZE": "2",
+                "GRAD_ACC": "8",
+                "EPOCAS": "1",
+                "WARMUP_STEPS": "30",
+                "PROPORCION_BASE": "0.30",
+                "EVAL_BATCH": os.environ.get("EVAL_BATCH", "8"),
+                "EVAL_MAX_NEW_TOKENS": os.environ.get("EVAL_MAX_NEW_TOKENS", "256"),
+            }
+        )
+        if eval_set.is_file():
+            env["EVAL_PATH"] = str(work / "data" / "eval_set.jsonl")
+        report = {
+            "modo": "seed_10k",
+            "aceptados": sum(1 for l in seed_10k.open(encoding="utf-8") if l.strip()),
+            "base": sum(1 for l in base_3k.open(encoding="utf-8") if l.strip()),
+            "nota": "seed ya curado; se omite la deduplicación del inbox",
+        }
+        log("Modo seed: " + json.dumps(report, ensure_ascii=False))
+    else:
+        base = raw / "base_curada.jsonl"
+        if not base.is_file():
+            raise SystemExit("Falta base_curada.jsonl (o seed_10k.jsonl + base_curada_3k.jsonl) en el dataset.")
+        shutil.copy2(base, work / "data" / "base_curada.jsonl")
+        env["BASE_CURADA"] = str(work / "data" / "base_curada.jsonl")
+        log("Paso 1/3 · Deduplicación (SHA-256 + similitud semántica > 85%)")
+        run([sys.executable, str(work / "scripts" / "1_deduplicar.py")], env=env)
+        report = json.loads((work / "data" / "reporte_dedup.json").read_text(encoding="utf-8"))
+        log("Dedup: " + json.dumps(report, ensure_ascii=False))
 
     entrenado = False
-    if report.get("aceptados", 0) > 0:
+    aceptados = report.get("aceptados", 0)
+    if seed_mode or aceptados > 0:
         log("Paso 2/3 · Entrenamiento Unsloth (1 época) + exportación GGUF")
         run([sys.executable, str(work / "scripts" / "2_entrenar.py")], env=env)
         info = json.loads((work / "data" / "entrenamiento.json").read_text(encoding="utf-8"))
@@ -146,7 +210,40 @@ def main() -> None:
     log("Paso 3/3 · Publicación del GGUF y actualización del estado")
     env["ENTRENADO"] = "1" if entrenado else "0"
     run([sys.executable, str(work / "scripts" / "3_publicar.py")], env=env)
-    log(f"Listo. Entrenado={entrenado}. Modelo destino: https://huggingface.co/{MODEL_REPO}")
+    pub = work / "data" / "reporte_publicacion.json"
+    version_publicada = version_previa
+    if pub.is_file():
+        try:
+            datos_pub = json.loads(pub.read_text(encoding="utf-8"))
+            version_publicada = datos_pub.get("version", version_previa)
+            log("Publicación: " + json.dumps({k: datos_pub.get(k) for k in ("version", "version_anterior", "version_motivo", "eval_delta_score", "entrenado")}, ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            log(f"Aviso: no se pudo leer reporte_publicacion.json ({exc})")
+
+    eval_report = out_dir / "eval_reporte.json"
+    if eval_report.is_file():
+        try:
+            api = HfApi(token=token)
+            api.upload_file(
+                path_or_fileobj=str(eval_report),
+                path_in_repo="reports/eval_reporte_latest.json",
+                repo_id=DATASET_REPO,
+                repo_type="dataset",
+                commit_message="flywheel: evaluación antes/después",
+            )
+            if entrenado:
+                api.upload_file(
+                    path_or_fileobj=str(eval_report),
+                    path_in_repo="eval_reporte.json",
+                    repo_id=MODEL_REPO,
+                    repo_type="model",
+                    commit_message="flywheel: evaluación antes/después",
+                )
+            datos = json.loads(eval_report.read_text(encoding="utf-8"))
+            log("Evaluación: " + json.dumps(datos.get("delta", {}), ensure_ascii=False))
+        except Exception as exc:  # noqa: BLE001
+            log(f"Aviso: no se pudo subir eval_reporte.json ({exc})")
+    log(f"Listo. Entrenado={entrenado}. Versión v{version_publicada}. Modelo destino: https://huggingface.co/{MODEL_REPO}")
 
 
 if __name__ == "__main__":

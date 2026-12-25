@@ -204,9 +204,16 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   Cloudflare (<60 líneas) → dataset privado de Hugging Face → `1_deduplicar.py` (SHA-256 +
   similitud semántica >85% con `all-MiniLM-L6-v2`) → `2_entrenar.py` (70% nuevas + 30%
   `data/base_curada.jsonl`, Unsloth desde `unsloth/Qwen3.5-0.8B`, LoRA 16-bit (recomendado para Qwen3.5, fallback 4-bit), 1 época, GGUF
-  `UD-Q4_K_XL`/`q4_k_m`) → `3_publicar.py` al repo público del modelo (`HF_MODEL_REPO`). La GPU
-  la aporta Kaggle (`brain-pipeline/kaggle/kaggle_train.py`, T4 x2 + Unsloth) y el workflow
-  semanal lo lanza con `kaggle kernels push`; también se puede programar desde Kaggle.
+  `q4_k_m`/`UD-Q4_K_XL`; evalúa antes/después con `evaluar.py`) → `3_publicar.py` al repo
+  público del modelo (`HF_MODEL_REPO`). La GPU la aporta Kaggle
+  (`brain-pipeline/kaggle/kaggle_train.py`, T4 x2 + Unsloth) y el workflow semanal lo lanza
+  con `kaggle kernels push`; también se puede programar desde Kaggle. El seed inicial
+  (`seed_10k.jsonl` = 7.000 nuevas; `base_curada_3k.jsonl` = 3.000 base) se genera con
+  `brain-pipeline/scripts/generar_seed_10k.py` y se usa directamente en modo seed.
+  **Versionado SemVer**: la base es `1.0.0`; cada entrenamiento publicado sube **MINOR**
+  (`x.y.0`) si `score_global` mejora ≥5 pts, **PATCH** (`x.y.z`) si la mejora es menor, y
+  **MAJOR** solo para cambios incompatibles (`MODEL_VERSION_BUMP=major`). La versión queda en
+  `flywheel_meta.json`, `version.json`, la model card y `state/version.json` del dataset.
   Configura tus cuentas y tokens (marcadores `TU_USUARIO`, secretos de Cloudflare/Kaggle/GitHub)
   según `brain-pipeline/README.md`; nada privado se guarda en el repo.
 - **Envío anónimo desactivado por defecto**: el cliente no manda ninguna trayectoria hasta que

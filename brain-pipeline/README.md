@@ -77,10 +77,12 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
    `pipeline/scripts/*.py` al dataset (o deja que lo haga tu primer despliegue).
 2. Notebook/kernel de Kaggle: usa `brain-pipeline/kaggle/kaggle_train.py` y
    `brain-pipeline/kaggle/kernel-metadata.json` (`enable_gpu`, `enable_internet`, `is_private`).
-   El script instala Unsloth/TRL/PEFT/accelerate, descarga `base_curada.jsonl` y
-   `pipeline/scripts/` del dataset privado, ejecuta deduplicar → entrenar → publicar y sube
-   `Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf` a tu repo de modelo. Define `HF_DATASET_REPO` y
-   `HF_MODEL_REPO` (por entorno o sustituyendo `TU_USUARIO`).
+   El script instala Unsloth/TRL/PEFT/accelerate, descarga `base_curada.jsonl`,
+   `seed_10k.jsonl`, `base_curada_3k.jsonl`, `eval_set.jsonl`, `state/**` y `pipeline/scripts/`
+   del dataset privado. Si existen los ficheros semilla usa el modo seed (7.000 nuevas + 3.000
+   base curada, sin dedup del inbox); si no, ejecuta deduplicar → entrenar → publicar. Define
+   `HF_DATASET_REPO` y `HF_MODEL_REPO` (por entorno o sustituyendo `TU_USUARIO`).
+   Para generar el seed localmente: `python brain-pipeline/scripts/generar_seed_10k.py`.
 3. Secretos: en Kaggle, `Add-ons → Secrets → HF_TOKEN` (y adjúntalo al notebook). En GitHub,
    `KAGGLE_API_TOKEN` (token `KGAT_…` de Kaggle → Settings → API Tokens) y `HF_TOKEN` si usas
    otros workflows.
@@ -95,6 +97,23 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
    `KITSUNE_MODEL_REPO=TU_USUARIO/Kitsune-1.0-0.8B-GGUF` (descarga
    `Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf` y se actualiza al cambiar la revisión `main`).
 
+### Versionado SemVer del modelo
+
+La base parte de **`1.0.0`**. En cada publicación con entrenamiento nuevo,
+`3_publicar.py` lee `state/version.json` (dataset) y `eval_reporte.json` (evaluación
+antes/después sobre `eval_set.jsonl`, 100 tareas de código + 12 generales) y aplica SemVer:
+
+| Cambio | Regla | Ejemplo |
+|---|---|---|
+| **MAJOR** (`x.0.0`) | Solo cambios incompatibles de contrato/formato; explícito con `MODEL_VERSION_BUMP=major` o `MODEL_VERSION=x.y.z`. | `1.2.0 → 2.0.0` |
+| **MINOR** (`x.y.0`) | Mejora sustancial: `score_global` sube **+5 pts o más**. | `1.0.0 → 1.1.0` |
+| **PATCH** (`x.y.z`) | Mejora/ajuste compatible (o reentrenamiento con mejora menor; si hay regresión se registra el aviso). | `1.1.0 → 1.1.1` |
+
+La versión queda en `flywheel_meta.json`, `README.md` (model card), `version.json` del repo
+del modelo y `state/version.json` + `state/ultima_publicacion.json` del dataset. El nombre
+del archivo GGUF no cambia (los clientes lo descargan por nombre estable y detectan la nueva
+revisión/hash); el reporte de evaluación se sube a `reports/eval_reporte_latest.json`.
+
 ## 5. Scripts
 
 Requisitos por fase: `requirements-dedup.txt`, `requirements-train.txt` (GPU CUDA), `requirements-publish.txt`.
@@ -108,8 +127,10 @@ python brain-pipeline/scripts/3_publicar.py --entrenado
 | Script | Qué hace |
 |---|---|
 | `1_deduplicar.py` | Descarga `inbox/**` y `state/**` del dataset. Descarta duplicados exactos (SHA-256 del JSON canónico, incluida la base curada y lo ya visto) y trayectorias con similitud semántica **> 0.85** (`sentence-transformers/all-MiniLM-L6-v2`, CPU) frente a la base curada, lo ya entrenado y lo aceptado en la tanda. |
-| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `UD-Q4_K_XL` y `q4_k_m` como fallback. Falla en claro si no puede exportar. |
-| `3_publicar.py` | Con `--entrenado` (o `ENTRENADO=1`) sube el GGUF + `flywheel_meta.json` + model card al repo de modelo; después actualiza `state/…` en el dataset y elimina los `inbox/…` procesados. Sin entrenamiento solo cierra estado e inbox. Si la subida falla, el inbox queda intacto para el reintento. |
+| `2_entrenar.py` | Mezcla **70% nuevas únicas + 30% `data/base_curada.jsonl`** (`n_base = round(n_nuevas · 30/70)`), acota los bloques `…` a 1200 caracteres (~300 tokens), convierte los resultados de herramientas a rol `tool` al formatear para que Qwen3.5 conserve el pensamiento de cada turno, entrena **siempre desde `unsloth/Qwen3.5-0.8B`** con LoRA 16-bit de Unsloth (recomendado para Qwen3.5; fallback automático a 4-bit, `num_train_epochs = 1`) y exporta GGUF con `save_pretrained_gguf` probando `q4_k_m` y `UD-Q4_K_XL` como fallback. Si existe `EVAL_PATH`, evalúa antes/después con `evaluar.py` y guarda `out/eval_reporte.json`. Falla en claro si no puede exportar. |
+| `3_publicar.py` | Con `--entrenado` (o `ENTRENADO=1`) calcula la nueva versión SemVer, sube el GGUF + `flywheel_meta.json` + `version.json` + model card al repo de modelo; después actualiza `state/…` en el dataset y elimina los `inbox/…` procesados. Sin entrenamiento solo cierra estado e inbox. Si la subida falla, el inbox queda intacto para el reintento. |
+| `evaluar.py` | Benchmark antes/después: llamada a herramienta con JSON válido, acierto de primera herramienta/argumentos, intención de verificar (`exec_shell`/`blood_verify`/`blood_run`), bloque `…` conciso (≤1200 chars) y no regresión en preguntas generales. Generación greedy por lotes en GPU. |
+| `generar_seed_10k.py` | Generador determinista del seed: 7.000 trayectorias nuevas (todas las familias) + 3.000 base curada (familias limpias) + `eval_set.jsonl` (100 código + 12 generales), con validación de esquema/JSON y manifiesto SHA-256. |
 
 Pruebas locales sin GPU ni red (con `--entrada-local` y `--sin-semantica`):
 
@@ -130,8 +151,10 @@ python brain-pipeline/scripts/2_entrenar.py --sin-gpu
   `KITSUNE_MODEL_CHECK_SECS` (6 h por defecto), `HF_TOKEN`.
 
 **Scripts**: `HF_TOKEN`, `HF_DATASET_REPO`, `HF_MODEL_REPO`, `BASE_MODEL` (`unsloth/Qwen3.5-0.8B`),
-`BASE_CURADA`, `UMBRAL_SEMANTICO` (0.85), `MODELO_EMBEDDINGS`, `MAX_REFERENCIAS`, `NOMBRE_GGUF`,
-`GGUF_METHODS` (`UD-Q4_K_XL,q4_k_m`), `EPOCAS` (1), `MAX_LEN`, `MAX_PASOS` (pruebas de humo).
+`BASE_CURADA`, `NUEVAS_PATH`, `EVAL_PATH`, `EVAL_BATCH` (8), `EVAL_MAX_NEW_TOKENS` (256),
+`UMBRAL_SEMANTICO` (0.85), `MODELO_EMBEDDINGS`, `MAX_REFERENCIAS`, `NOMBRE_GGUF`,
+`GGUF_METHODS` (`q4_k_m,UD-Q4_K_XL`), `EPOCAS` (1), `MAX_LEN`, `MAX_PASOS` (pruebas de humo),
+`MODEL_VERSION_BUMP` (`major`/`minor`/`patch`), `MODEL_VERSION` (`x.y.z` forzada).
 
 ## 6. Esquema de una trayectoria
 

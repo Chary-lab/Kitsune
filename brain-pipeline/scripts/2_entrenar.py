@@ -3,8 +3,9 @@
 
 - Mezcla: ``n_base = n_nuevas * (0.30 / 0.70)`` para que la base curada sea ~30% de la mezcla
   y evite el *Model Collapse*.
-- Entrena SIEMPRE desde la base limpia ``unsloth/Qwen3.5-0.8B`` (LoRA 4-bit, 1 época,
-  pensamientos acotados) y exporta GGUF con el método pedido (UD-Q4_K_XL, fallback q4_k_m).
+- Entrena SIEMPRE desde la base limpia ``unsloth/Qwen3.5-0.8B`` (LoRA 16-bit recomendado
+  para Qwen3.5, con fallback a QLoRA 4-bit, 1 época, pensamientos acotados) y exporta GGUF
+  con el método pedido (q4_k_m, fallback UD-Q4_K_XL).
 - Sin datos nuevos sale limpiamente con ``entrenado=false`` (el workflow omite entrenar/publicar).
 """
 from __future__ import annotations
@@ -98,8 +99,30 @@ def chatml_manual(messages: list[dict]) -> str:
 
 
 def formatear(tokenizer, messages: list[dict]) -> str:
+    """Formatea una trayectoria para Qwen3.5 conservando el pensamiento.
+
+    Los resultados de herramientas se guardan en las trayectorias como rol ``user``
+    (`[Resultado de la herramienta ...]`), pero al formatear se convierten a rol
+    ``tool``: así la plantilla de Qwen3.5 los envuelve en ``<tool_response>`` y
+    conserva el bloque ``…`` de TODOS los turnos del bucle de herramientas (igual
+    que en inferencia). Si se dejaran como ``user``, la plantilla interpretaría
+    cada resultado como una consulta nueva y borraría el pensamiento anterior.
+    """
+    adaptados: list[dict] = []
+    for m in messages:
+        if m["role"] == "user" and m["content"].startswith("[Resultado de la herramienta `"):
+            adaptados.append({"role": "tool", "content": m["content"]})
+        else:
+            adaptados.append({"role": m["role"], "content": m["content"]})
     try:
-        texto = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=False)
+        # Qwen3.5 Small trae el pensamiento desactivado por defecto; hay que pedirlo
+        # explícitamente para conservar los bloques `…` en las respuestas de entrenamiento.
+        try:
+            texto = tokenizer.apply_chat_template(
+                adaptados, tokenize=False, add_generation_prompt=False, enable_thinking=True
+            )
+        except TypeError:
+            texto = tokenizer.apply_chat_template(adaptados, tokenize=False, add_generation_prompt=False)
         if texto and texto.strip():
             return texto.replace(SEP, "")
     except Exception as exc:  # plantilla ausente o incompatible con algún rol
@@ -122,7 +145,13 @@ def exportar_gguf(model, tokenizer, out_dir: Path, metodos: list[str]):
             ultimo_error = exc
             print(f"[2/3] No se pudo exportar GGUF con {metodo!r}: {exc}", flush=True)
             continue
-        ggufs = sorted(destino.rglob("*.gguf"))
+        # Unsloth puede escribir en `destino` o en una carpeta hermana `<destino>_gguf`
+        # (p. ej. 1_q4_k_m_gguf/), a veces con un `*-mmproj.gguf` adicional.
+        ggufs = sorted(
+            p
+            for p in export_root.rglob("*.gguf")
+            if p.parent == destino or p.parent.name.startswith(destino.name)
+        )
         if ggufs:
             return ggufs, metodo
         ultimo_error = RuntimeError(f"{metodo} no produjo archivos .gguf")
@@ -131,20 +160,25 @@ def exportar_gguf(model, tokenizer, out_dir: Path, metodos: list[str]):
 
 
 def publicar_ggufs(ggufs: list[Path], out_dir: Path, nombre_gguf: str) -> list[Path]:
+    """Copia el GGUF principal (el mayor) con el nombre canónico y conserva los extras
+    (p. ej. el `mmproj` de visión de Qwen3.5) con un nombre estable; el principal va primero."""
     final = out_dir / "gguf"
     if final.exists():
         shutil.rmtree(final)
     final.mkdir(parents=True, exist_ok=True)
-    destinos = []
-    if len(ggufs) == 1:
-        destino = final / nombre_gguf
-        shutil.copy2(ggufs[0], destino)
+    principal = max(ggufs, key=lambda g: g.stat().st_size)
+    destino_principal = final / nombre_gguf
+    shutil.copy2(principal, destino_principal)
+    destinos = [destino_principal]
+    for g in ggufs:
+        if g == principal:
+            continue
+        nombre = g.name
+        if "mmproj" in nombre.lower():
+            nombre = Path(nombre_gguf).stem + "-mmproj-F16.gguf"
+        destino = final / nombre
+        shutil.copy2(g, destino)
         destinos.append(destino)
-    else:
-        for g in ggufs:
-            destino = final / g.name
-            shutil.copy2(g, destino)
-            destinos.append(destino)
     return destinos
 
 
@@ -157,24 +191,27 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
 
     print(f"[2/3] Cargando base limpia {args.modelo_base} (CUDA={torch.cuda.is_available()})…", flush=True)
     # Unsloth recomienda LoRA en 16-bit (bf16/fp16) para Qwen3.5: el QLoRA 4-bit introduce
-    # diferencias de cuantización mayores de lo normal. QLORA=1 fuerza 4-bit; si 16-bit
-    # no está disponible en la GPU (p. ej. T4 sin bf16), se cae automáticamente a 4-bit.
+    # diferencias de cuantización mayores de lo normal. Con load_in_4bit=False Unsloth
+    # selecciona 16-bit LoRA automáticamente (notebook oficial Qwen3.5 0.8B Vision).
+    # QLORA=1 fuerza 4-bit; si 16-bit no está disponible, se cae a 4-bit.
     usar_qlora = env("QLORA", "0") == "1"
     cargado_16 = False
     if not usar_qlora:
-        try:
-            model, tokenizer = FastLanguageModel.from_pretrained(
-                model_name=args.modelo_base,
-                max_seq_length=args.max_len,
-                dtype=None,
-                load_in_4bit=False,
-                load_in_16bit=True,
-            )
-            cargado_16 = True
-            print("[2/3] Base cargada en 16-bit (LoRA recomendado para Qwen3.5).", flush=True)
-        except Exception as exc:
-            print(f"[2/3] Aviso: carga 16-bit no disponible ({exc}); usando QLoRA 4-bit.", flush=True)
+        for extra in ({"load_in_4bit": False, "load_in_16bit": True}, {"load_in_4bit": False}):
+            try:
+                model, tokenizer = FastLanguageModel.from_pretrained(
+                    model_name=args.modelo_base,
+                    max_seq_length=args.max_len,
+                    dtype=None,
+                    **extra,
+                )
+                cargado_16 = True
+                print(f"[2/3] Base cargada en 16-bit (LoRA recomendado para Qwen3.5) con {extra}.", flush=True)
+                break
+            except Exception as exc:
+                print(f"[2/3] Aviso: intento 16-bit {extra} falló ({exc}).", flush=True)
     if not cargado_16:
+        print("[2/3] Cargando en QLoRA 4-bit (fallback).", flush=True)
         model, tokenizer = FastLanguageModel.from_pretrained(
             model_name=args.modelo_base,
             max_seq_length=args.max_len,
@@ -183,6 +220,37 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
         )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+
+    eval_path = env("EVAL_PATH", "") or ""
+    eval_antes = None
+    max_eval_tokens = int(env("EVAL_MAX_NEW_TOKENS", "256"))
+    eval_limite = int(env("EVAL_LIMITE", "0")) or None
+    eval_batch = int(env("EVAL_BATCH", "8"))
+    if eval_path and Path(eval_path).is_file():
+        try:
+            import evaluar as evalmod
+
+            print(f"[2/3] Evaluación ANTES del entrenamiento ({eval_path})…", flush=True)
+            try:
+                FastLanguageModel.for_inference(model)
+            except Exception:
+                pass
+            eval_antes = evalmod.evaluar_modelo(
+                model, tokenizer, eval_path, max_eval_tokens, eval_limite, "antes", eval_batch
+            )
+            guardar_json(out_dir / "eval_antes.json", eval_antes)
+            print(
+                "[2/3] Evaluación antes: "
+                + json.dumps({k: v for k, v in eval_antes.items() if k != "detalles"}, ensure_ascii=False),
+                flush=True,
+            )
+            try:
+                FastLanguageModel.for_training(model)
+            except Exception:
+                pass
+        except Exception as exc:
+            print(f"[2/3] Aviso: evaluación previa falló ({exc}); se continúa sin benchmark.", flush=True)
+            eval_antes = None
 
     textos = [formatear(tokenizer, tr["messages"]) for tr in mezcla]
     escribir_jsonl(DATA / "train_mix.jsonl", [{"text": t} for t in textos])
@@ -248,12 +316,39 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
     print(f"[2/3] Entrenando {len(textos)} trayectorias ({n_nuevas} nuevas + {n_base} base) 1 época…", flush=True)
     trainer.train()
 
+    if eval_antes is not None and eval_path and Path(eval_path).is_file():
+        try:
+            import evaluar as evalmod
+
+            print("[2/3] Evaluación DESPUÉS del entrenamiento…", flush=True)
+            try:
+                FastLanguageModel.for_inference(model)
+            except Exception:
+                pass
+            eval_despues = evalmod.evaluar_modelo(
+                model, tokenizer, eval_path, max_eval_tokens, eval_limite, "despues", eval_batch
+            )
+            guardar_json(out_dir / "eval_despues.json", eval_despues)
+            reporte = evalmod.comparar(eval_antes, eval_despues)
+            reporte["fecha_utc"] = ahora_utc()
+            reporte["n_eval"] = eval_despues.get("n_coding", 0) + eval_despues.get("n_general", 0)
+            reporte["antes_detalle"] = {k: v for k, v in eval_antes.items() if k != "detalles"}
+            reporte["despues_detalle"] = {k: v for k, v in eval_despues.items() if k != "detalles"}
+            guardar_json(out_dir / "eval_reporte.json", reporte)
+            evalmod.imprimir_comparativa(reporte)
+            try:
+                FastLanguageModel.for_training(model)
+            except Exception:
+                pass
+        except Exception as exc:
+            print(f"[2/3] Aviso: evaluación posterior falló ({exc}).", flush=True)
+
     lora_dir = out_dir / "lora"
     lora_dir.mkdir(parents=True, exist_ok=True)
     trainer.save_model(str(lora_dir))
     tokenizer.save_pretrained(str(lora_dir))
 
-    metodos = [m.strip() for m in env("GGUF_METHODS", "UD-Q4_K_XL,q4_k_m").split(",") if m.strip()]
+    metodos = [m.strip() for m in env("GGUF_METHODS", "q4_k_m,UD-Q4_K_XL").split(",") if m.strip()]
     ggufs, metodo = exportar_gguf(model, tokenizer, out_dir, metodos)
     nombre_gguf = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-UD-Q4_K_XL.gguf")
     destinos = publicar_ggufs(ggufs, out_dir, nombre_gguf)
