@@ -161,7 +161,6 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
         max_seq_length=args.max_len,
         dtype=None,
         load_in_4bit=True,
-        full_finetune=False,
     )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
