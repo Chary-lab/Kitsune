@@ -1,0 +1,2 @@
+# Fase 3 — publicación (CPU)
+huggingface_hub>=0.26

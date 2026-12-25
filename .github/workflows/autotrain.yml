@@ -1,0 +1,63 @@
+name: autotrain-flywheel
+
+# Fábrica semanal del Data Flywheel: Kaggle aporta la GPU (T4) y ejecuta el kernel
+# `TU_USUARIO/kitsune-flywheel-weekly` (deduplicar → entrenar Unsloth → publicar GGUF).
+on:
+  schedule:
+    # Todos los domingos a las 03:00 UTC.
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flywheel-autotrain
+  cancel-in-progress: false
+
+env:
+  # Sustituye TU_USUARIO por tu usuario de Kaggle (o define la variable KAGGLE_KERNEL).
+  KAGGLE_KERNEL: TU_USUARIO/kitsune-flywheel-weekly
+
+jobs:
+  lanzar-kaggle:
+    name: Entrenar Kitsune 1.0 0.8B en Kaggle (GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar Kaggle CLI
+        run: pip install "kaggle>=1.8"
+
+      - name: Subir el runner y lanzar el kernel en Kaggle
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          test -n "$KAGGLE_API_TOKEN" || { echo "::error::Falta el secreto KAGGLE_API_TOKEN (token KGAT de Kaggle)"; exit 1; }
+          kaggle kernels push -p brain-pipeline/kaggle
+
+      - name: Esperar a que termine el entrenamiento
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          for i in $(seq 1 90); do
+            out=$(kaggle kernels status "$KAGGLE_KERNEL" 2>&1 || true)
+            echo "$out"
+            low=$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')
+            if printf '%s' "$low" | grep -qE 'complete|completed|success'; then
+              echo "Kernel completado"
+              exit 0
+            fi
+            if printf '%s' "$low" | grep -qE 'error|failed|cancel'; then
+              echo "::error::El kernel de Kaggle terminó con error"
+              kaggle kernels output "$KAGGLE_KERNEL" || true
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::warning::Tiempo de espera agotado; revisa el kernel en Kaggle"

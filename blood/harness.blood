@@ -1,0 +1,273 @@
+namespace harness.rules
+
+/// Una ruta relativa segura no está vacía ni contiene `..`.
+/// Espeja `kitsune_core::tools::fs::validate_path` para validar reglas del
+/// harness dentro del propio lenguaje Blood.
+pub fn safe_relative(path: str) -> bool {
+    let p = path.trim()
+    if p.is_empty() {
+        return false
+    }
+    if p.contains("..") {
+        return false
+    }
+    true
+}
+
+/// Herramientas que tocan rutas protegidas (`.git`, `.kitsune`, `.env*`,
+/// `kitsune.db` o la auditoría) exigen aprobación aunque haya acceso completo.
+pub fn is_safeguard(path: str) -> bool {
+    let p = path.replace("\\", "/")
+    if p.contains(".git") || p.contains(".kitsune") {
+        return true
+    }
+    if p.contains(".env") || p.contains("kitsune.db") {
+        return true
+    }
+    if p.contains("permissions-audit.jsonl") {
+        return true
+    }
+    if p.contains("kitsune.toml") || p.contains("config.toml") {
+        return true
+    }
+    false
+}
+
+/// Decide si una herramienta requiere aprobación explícita del usuario.
+/// Precedencia Deny > Ask > Allow: las salvaguardas siempre preguntan.
+pub fn needs_approval(tool: str, target: str, full_access: bool) -> bool {
+    if is_safeguard(target) {
+        return true
+    }
+    if tool == "read" || tool == "glob" || tool == "grep" || tool == "list_dir" {
+        return false
+    }
+    if tool == "write" || tool == "edit" || tool == "shell" || tool == "blood_run" || tool == "blood_test" {
+        return true
+    }
+    !full_access
+}
+
+/// Etiqueta legible del riesgo de una herramienta para la tarjeta de permiso.
+pub fn risk_label(tool: str) -> str {
+    if tool == "write" || tool == "edit" {
+        "escritura"
+    } else if tool == "shell" {
+        "ejecución de comandos"
+    } else if tool == "blood_run" || tool == "blood_test" {
+        "ejecución de código Blood"
+    } else if tool == "subagent" || tool == "orchestrate" {
+        "orquestación multi-agente"
+    } else if tool == "memory" || tool == "todo" {
+        "estado del agente"
+    } else {
+        "lectura"
+    }
+}
+
+/// ¿Debe compactarse el historial antes de la próxima llamada al modelo?
+pub fn should_compact(total_tokens: u64, budget: u64) -> bool {
+    budget > 0 && total_tokens > budget
+}
+
+/// Porcentaje de uso del presupuesto de contexto (0..=100).
+pub fn context_percent(used: u64, budget: u64) -> u64 {
+    if budget == 0 {
+        return 0
+    }
+    let pct = used * 100 / budget
+    if pct > 100 {
+        return 100
+    }
+    pct
+}
+
+/// Progreso del plan de tareas en porcentaje (0..=100).
+pub fn plan_percent(done: u64, total: u64) -> u64 {
+    if total == 0 {
+        return 0
+    }
+    let pct = done * 100 / total
+    if pct > 100 {
+        return 100
+    }
+    pct
+}
+
+/// Prioridad normalizada válida para el plan de tareas.
+pub fn valid_priority(priority: str) -> bool {
+    let p = priority.trim()
+    p == "high" || p == "medium" || p == "low"
+}
+
+
+/// Valida que una ruta sea segura para el sandbox del harness (relativa, sin
+/// traversal, sin componentes absolutos ni rutas protegidas).
+pub fn safe_path(path: str) -> bool {
+    if !safe_relative(path) {
+        return false
+    }
+    let p = path.replace("\\", "/")
+    if p.starts_with("/") || p.contains(":") {
+        return false
+    }
+    !is_safeguard(p)
+}
+
+/// Alias explícito de validación de ruta segura.
+pub fn validate_safe_path(path: str) -> bool {
+    safe_path(path)
+}
+
+/// Alias de compatibilidad para validación de rutas seguras.
+pub fn is_safe_path(path: str) -> bool {
+    safe_path(path)
+}
+
+/// Clasifica el riesgo de un comando shell: `lectura`, `escritura` o
+/// `destructivo`.
+pub fn shell_risk(command: str) -> str {
+    let c = command.trim().lower()
+    if c.is_empty() {
+        return "lectura"
+    }
+    if c.contains("rm ") || c.contains("rm -") || c.contains("del ") ||
+       c.contains("rmdir") || c.contains("format ") || c.contains("dd ") ||
+       c.contains("mkfs") || c.contains("shutdown") || c.contains("reboot") ||
+       c.contains("> /dev") || c.contains("truncate ") {
+        return "destructivo"
+    }
+    if c.contains(">") || c.contains(">>") || c.contains("mv ") ||
+       c.contains("cp ") || c.contains("touch ") || c.contains("mkdir ") ||
+       c.contains("tee ") || c.contains("write ") || c.contains("install ") {
+        return "escritura"
+    }
+    "lectura"
+}
+
+/// Alias para clasificar riesgo de comandos shell.
+pub fn classify_shell_risk(command: str) -> str {
+    shell_risk(command)
+}
+
+/// Alias de compatibilidad para clasificar riesgo de comandos shell.
+pub fn command_risk(command: str) -> str {
+    shell_risk(command)
+}
+
+/// Verifica si una operación cumple las reglas de sandbox del harness.
+pub fn sandbox_ok(tool: str, target: str, full_access: bool) -> bool {
+    if !safe_path(target) && !safe_relative(target) {
+        // Las rutas protegidas se validan aparte; aquí solo se rechaza traversal.
+        if target.contains("..") {
+            return false
+        }
+    }
+    if is_safeguard(target) {
+        // Las salvaguardas exigen aprobación, no bloqueo duro del sandbox.
+        return true
+    }
+    if tool == "shell" {
+        let risk = shell_risk(target)
+        if risk == "destructivo" {
+            return full_access
+        }
+    }
+    true
+}
+
+/// Alias para verificar reglas de sandbox.
+pub fn verify_sandbox(tool: str, target: str, full_access: bool) -> bool {
+    sandbox_ok(tool, target, full_access)
+}
+
+/// Alias de compatibilidad para verificar reglas de sandbox.
+pub fn sandbox_check(tool: str, target: str, full_access: bool) -> bool {
+    sandbox_ok(tool, target, full_access)
+}
+
+/// Indica si el sandbox bloquea la operación (inverso de `sandbox_ok`).
+pub fn sandbox_violation(tool: str, target: str, full_access: bool) -> bool {
+    !sandbox_ok(tool, target, full_access)
+}
+
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let pct = context_percent(1200, 1000)
+    let plan = plan_percent(1, 4)
+    let risk = risk_label("edit")
+    let safe = safe_relative("src/main.rs")
+    let guard = is_safeguard(".git/config")
+    let ask = needs_approval("write", "src/main.rs", true)
+    let compact = should_compact(1200, 1000)
+    let prio = valid_priority("high")
+    let estado = if safe && guard && ask && compact && prio { "ok" } else { "fallo" }
+    std.sys.Stdio.write_out("kitsune harness rules ${estado} · ${risk} · plan ${plan}% · contexto ${pct}%\n")?
+}
+
+
+test "ruta segura ampliada" {
+    assert safe_path("src/main.rs")
+    assert !safe_path("../fuera.txt")
+    assert !safe_path(".git/config")
+    assert !safe_path(".env")
+}
+
+test "riesgo de comandos shell" {
+    assert shell_risk("ls -la") == "lectura"
+    assert shell_risk("cat archivo.txt") == "lectura"
+    assert shell_risk("echo hola > salida.txt") == "escritura"
+    assert shell_risk("mkdir nueva") == "escritura"
+    assert shell_risk("rm -rf /") == "destructivo"
+    assert shell_risk("del archivo") == "destructivo"
+}
+
+test "sandbox y salvaguardas" {
+    assert sandbox_ok("read", "src/main.rs", false)
+    assert sandbox_ok("shell", "rm -rf /", true)
+    assert !sandbox_ok("shell", "rm -rf /", false)
+    assert sandbox_violation("shell", "rm -rf /", false)
+    assert !sandbox_violation("read", "src/main.rs", false)
+}
+
+test "ruta relativa segura" {
+    assert safe_relative("src/main.rs")
+    assert safe_relative("blood/harness.blood")
+    assert !safe_relative("../fuera.txt")
+    assert !safe_relative("   ")
+}
+
+test "salvaguardas inmutables" {
+    assert is_safeguard(".git/config")
+    assert is_safeguard("proyecto/.kitsune/permissions.json")
+    assert is_safeguard(".env.local")
+    assert is_safeguard("datos/kitsune.db")
+    assert is_safeguard("registro/permissions-audit.jsonl")
+    assert !is_safeguard("src/main.rs")
+}
+
+test "permisos de herramientas" {
+    assert !needs_approval("read", "src/main.rs", false)
+    assert needs_approval("write", "src/main.rs", true)
+    assert needs_approval("shell", ".", true)
+    assert needs_approval("blood_test", "blood/harness.blood", true)
+    assert needs_approval("read", ".kitsune/permissions.json", true)
+    assert needs_approval("mcp__fs__read", "a.txt", false)
+    assert !needs_approval("mcp__fs__read", "a.txt", true)
+}
+
+test "riesgo y contexto" {
+    assert risk_label("edit") == "escritura"
+    assert risk_label("blood_run") == "ejecución de código Blood"
+    assert risk_label("grep") == "lectura"
+    assert should_compact(1200, 1000)
+    assert !should_compact(900, 1000)
+    assert !should_compact(900, 0)
+    assert context_percent(500, 1000) == 50
+    assert context_percent(5000, 1000) == 100
+    assert context_percent(10, 0) == 0
+    assert plan_percent(1, 4) == 25
+    assert plan_percent(0, 0) == 0
+    assert valid_priority("high")
+    assert !valid_priority("urgent")
+}

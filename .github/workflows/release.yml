@@ -1,0 +1,118 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: ${{ runner.os }}-blood-0.0.22-v1
+
+      - name: Prepare Blood 0.0.22 toolchain
+        shell: pwsh
+        run: |
+          $bloodRoot = Join-Path (Get-Location) ".cache\blood-0.0.22"
+          if (-not (Test-Path (Join-Path $bloodRoot "bin\blood.exe"))) {
+            $zip = Join-Path $env:RUNNER_TEMP "blood.zip"
+            Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip" -OutFile $zip
+            New-Item -ItemType Directory -Force -Path $bloodRoot | Out-Null
+            Expand-Archive -Path $zip -DestinationPath $bloodRoot -Force
+          }
+          $env:PATH = (Join-Path $bloodRoot "bin") + ";" + $env:PATH
+          $env:BLOOD_STD_STORE = Join-Path $bloodRoot "share\blood\std-store"
+          blood --version
+
+      - name: Build and verify Blood tools
+        shell: pwsh
+        run: |
+          $bloodRoot = Join-Path (Get-Location) ".cache\blood-0.0.22"
+          $env:PATH = (Join-Path $bloodRoot "bin") + ";" + $env:PATH
+          $env:BLOOD_STD_STORE = Join-Path $bloodRoot "share\blood\std-store"
+          ./scripts/build-blood-tools.ps1 -Platform windows-x64
+          ./scripts/verify-blood-tools.ps1 -Platform windows-x64
+          ./scripts/package-blood-tools.ps1 -Platform windows-x64
+
+      - name: Run Rust tests
+        run: |
+          cargo test --workspace
+          cargo check -p kitsune-desktop
+
+      - name: Build release binaries
+        run: cargo build --release -p kitsune-cli -p kitsune-desktop
+
+      - name: Smoke release binaries against packaged Blood
+        shell: pwsh
+        run: |
+          $env:KITSUNE_HOME = Join-Path $env:TEMP ("kitsune-release-smoke-" + [guid]::NewGuid().ToString("N"))
+          .\target\release\kitsune.exe --version
+          .\target\release\kitsune.exe doctor
+          if ($LASTEXITCODE -ne 0) { throw "kitsune doctor falló" }
+          .\target\release\kitsune.exe tool grep '{"pattern":"Kitsune","path":"crates/kitsune-core/src","ignore_case":true,"max_matches":2}'
+          if ($LASTEXITCODE -ne 0) { throw "grep Blood falló en el binario release" }
+          .\target\release\kitsune-gui.exe --version
+          Remove-Item -Recurse -Force $env:KITSUNE_HOME -ErrorAction SilentlyContinue
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "No se encontró ISCC.exe" }
+          & $iscc kitsune.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falló" }
+          Get-ChildItem dist
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\Kitsune-portable | Out-Null
+          Copy-Item target\release\kitsune.exe, target\release\kitsune-gui.exe dist\Kitsune-portable\
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md dist\Kitsune-portable\
+          New-Item -ItemType Directory -Force -Path dist\Kitsune-portable\resources\blood-tools\windows-x64 | Out-Null
+          Copy-Item resources\blood-tools\windows-x64\* dist\Kitsune-portable\resources\blood-tools\windows-x64\ -Recurse
+          Compress-Archive -Path dist\Kitsune-portable\* -DestinationPath dist\Kitsune-0.1.0-portable-windows-x64.zip -Force
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kitsune-windows-x64
+          path: |
+            dist/Kitsune-Setup-*.exe
+            dist/Kitsune-*-portable-windows-x64.zip
+            target/release/kitsune.exe
+            target/release/kitsune-gui.exe
+
+      - name: Publish GitHub release (tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Kitsune-Setup-*.exe
+            dist/Kitsune-*-portable-windows-x64.zip
+            blood-tools.lock.json
+            THIRD_PARTY_NOTICES.md

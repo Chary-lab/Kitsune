@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232838"/>
+      <stop offset="0.52" stop-color="#12141C"/>
+      <stop offset="1" stop-color="#07080C"/>
+    </linearGradient>
+    <radialGradient id="plateGlow" cx="0.5" cy="0.12" r="0.8">
+      <stop offset="0" stop-color="#55648F" stop-opacity="0.42"/>
+      <stop offset="0.55" stop-color="#303A57" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#303A57" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="border" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.38"/>
+      <stop offset="0.32" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.12"/>
+    </linearGradient>
+    <linearGradient id="fur" x1="0.14" y1="0.04" x2="0.86" y2="0.96">
+      <stop offset="0" stop-color="#FFC57F"/>
+      <stop offset="0.32" stop-color="#FB9138"/>
+      <stop offset="0.66" stop-color="#F97316"/>
+      <stop offset="1" stop-color="#D9560A"/>
+    </linearGradient>
+    <linearGradient id="furShade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#933205" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#933205" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="earInner" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4A1D0B"/>
+      <stop offset="1" stop-color="#160806"/>
+    </linearGradient>
+    <linearGradient id="muzzle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF8EF"/>
+      <stop offset="0.6" stop-color="#F7E0C7"/>
+      <stop offset="1" stop-color="#EAC6A1"/>
+    </linearGradient>
+    <linearGradient id="eye" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#231920"/>
+      <stop offset="1" stop-color="#09080D"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE4C4" stop-opacity="0.6"/>
+      <stop offset="0.42" stop-color="#FFE4C4" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFE4C4" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="175%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#000000" flood-opacity="0.58"/>
+    </filter>
+    <filter id="muzzleShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#7C2D12" flood-opacity="0.4"/>
+    </filter>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="54"/>
+    </filter>
+    <clipPath id="plateClip">
+      <rect x="44" y="44" width="936" height="936" rx="226"/>
+    </clipPath>
+    <path id="foxHead" d="M512 404 C 478 380 444 352 410 330 L 190 116 C 210 204 244 286 286 360 C 238 430 200 500 202 566 C 208 636 280 720 398 796 C 446 828 486 850 512 858 C 538 850 578 828 626 796 C 744 720 816 636 822 566 C 824 500 786 430 738 360 C 780 286 814 204 834 116 L 614 330 C 580 352 546 380 512 404 Z"/>
+    <g id="earGroup">
+      <path d="M246 198 C 284 244 334 292 382 326 C 360 344 330 358 302 364 C 282 314 260 252 246 198 Z" fill="url(#earInner)"/>
+      <path d="M278 240 C 300 268 328 294 352 314 C 338 328 322 340 304 348 C 294 314 284 274 278 240 Z" fill="#F97316" opacity="0.2"/>
+    </g>
+    <g id="eyeGroup">
+      <path d="M362 560 C 398 566 438 582 466 606 C 450 626 424 638 398 636 C 374 618 358 592 362 560 Z" fill="url(#eye)"/>
+      <ellipse cx="401" cy="588" rx="7" ry="6" fill="#FFFFFF" opacity="0.92"/>
+      <circle cx="416" cy="598" r="3" fill="#FFFFFF" opacity="0.55"/>
+    </g>
+  </defs>
+
+  <!-- Placa smoked glass -->
+  <rect x="44" y="44" width="936" height="936" rx="226" fill="url(#plate)"/>
+  <g clip-path="url(#plateClip)">
+    <rect x="44" y="44" width="936" height="936" fill="url(#plateGlow)"/>
+    <ellipse cx="512" cy="86" rx="440" ry="206" fill="#FFFFFF" opacity="0.055"/>
+    <ellipse cx="512" cy="1010" rx="470" ry="120" fill="#000000" opacity="0.35"/>
+  </g>
+  <rect x="45.5" y="45.5" width="933" height="933" rx="224.5" fill="none" stroke="url(#border)" stroke-width="3"/>
+
+  <g clip-path="url(#plateClip)">
+    <!-- Halo cálido tras el zorro -->
+    <use href="#foxHead" fill="#F97316" opacity="0.44" filter="url(#glow)"/>
+
+    <!-- Cabeza de zorro -->
+    <g filter="url(#softShadow)">
+      <use href="#foxHead" fill="url(#fur)"/>
+
+      <!-- Sombra lateral de orejas/mejillas -->
+      <path d="M190 116 C 210 204 244 286 286 360 C 254 420 222 484 212 552 C 214 458 230 360 252 300 C 230 238 206 172 190 116 Z"
+            fill="url(#furShade)"/>
+      <g transform="translate(1024 0) scale(-1 1)">
+        <path d="M190 116 C 210 204 244 286 286 360 C 254 420 222 484 212 552 C 214 458 230 360 252 300 C 230 238 206 172 190 116 Z"
+              fill="url(#furShade)"/>
+      </g>
+
+      <!-- Luz frontal muy sutil -->
+      <path d="M512 404 C 478 380 444 352 410 330 L 446 498 C 466 556 488 604 512 642 C 536 604 558 556 578 498 L 614 330 C 580 352 546 380 512 404 Z"
+            fill="#FFE2BF" opacity="0.10"/>
+
+      <!-- Orejas internas (simétricas) -->
+      <use href="#earGroup"/>
+      <use href="#earGroup" transform="translate(1024 0) scale(-1 1)"/>
+
+      <!-- Hocico claro -->
+      <path d="M318 660 C 382 634 450 636 512 676 C 574 636 642 634 706 660 C 674 742 600 806 512 858 C 424 806 350 742 318 660 Z"
+            fill="url(#muzzle)" filter="url(#muzzleShadow)"/>
+
+      <!-- Ojos -->
+      <use href="#eyeGroup"/>
+      <use href="#eyeGroup" transform="translate(1024 0) scale(-1 1)"/>
+
+      <!-- Nariz -->
+      <path d="M512 700 C 530 706 548 716 557 726 C 542 746 526 760 512 769 C 498 760 482 746 467 726 C 476 716 494 706 512 700 Z"
+            fill="url(#eye)"/>
+      <ellipse cx="512" cy="713" rx="17" ry="6" fill="#FFFFFF" opacity="0.32"/>
+
+      <!-- Boca sutil -->
+      <path d="M512 769 L 512 786" stroke="#8A5A3A" stroke-width="5.5" stroke-linecap="round" opacity="0.5"/>
+      <path d="M512 786 C 499 797 483 799 471 793 M512 786 C 525 797 541 799 553 793"
+            fill="none" stroke="#8A5A3A" stroke-width="5.5" stroke-linecap="round" opacity="0.5"/>
+
+      <!-- Rim light -->
+      <use href="#foxHead" fill="none" stroke="url(#rim)" stroke-width="5"/>
+    </g>
+  </g>
+</svg>

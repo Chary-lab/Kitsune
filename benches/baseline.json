@@ -1,0 +1,74 @@
+{
+    "schema":  1,
+    "generated_at":  "2026-12-24T06:35:14Z",
+    "platform":  "windows-x64",
+    "notes":  "Tiempos de pared de binarios Blood empaquetados; el banco comparativo contra binarios del sistema se aÃ±ade cuando estÃ©n disponibles en PATH.",
+    "results":  [
+                    {
+                        "tool":  "bgrep",
+                        "runs_ms":  [
+                                        24.15,
+                                        17.13,
+                                        16.68
+                                    ],
+                        "median_ms":  17.13,
+                        "runs":  3,
+                        "exit_code_last":  0
+                    },
+                    {
+                        "tool":  "bfd",
+                        "runs_ms":  [
+                                        16.32,
+                                        15.53,
+                                        15.29
+                                    ],
+                        "median_ms":  15.53,
+                        "runs":  3,
+                        "exit_code_last":  0
+                    },
+                    {
+                        "tool":  "bjq",
+                        "runs_ms":  [
+                                        11.79,
+                                        10.68,
+                                        10.71
+                                    ],
+                        "median_ms":  10.71,
+                        "runs":  3,
+                        "exit_code_last":  0
+                    },
+                    {
+                        "tool":  "bdu",
+                        "runs_ms":  [
+                                        17.31,
+                                        13.73,
+                                        14.07
+                                    ],
+                        "median_ms":  14.07,
+                        "runs":  3,
+                        "exit_code_last":  0
+                    },
+                    {
+                        "tool":  "blood-loc",
+                        "runs_ms":  [
+                                        18.07,
+                                        16.7,
+                                        15.19
+                                    ],
+                        "median_ms":  16.7,
+                        "runs":  3,
+                        "exit_code_last":  0
+                    },
+                    {
+                        "tool":  "bwc",
+                        "runs_ms":  [
+                                        676.7,
+                                        10.7,
+                                        10.48
+                                    ],
+                        "median_ms":  10.7,
+                        "runs":  3,
+                        "exit_code_last":  0
+                    }
+                ]
+}

@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format and lint
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build and test workspace
+        run: |
+          cargo test --workspace
+          cargo check -p kitsune-desktop
+
+  blood-tools:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Blood tools
+        shell: pwsh
+        run: |
+          $bloodDir = Join-Path $env:RUNNER_TEMP "blood"
+          New-Item -ItemType Directory -Force -Path $bloodDir | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip" -OutFile (Join-Path $bloodDir "blood.zip")
+          Expand-Archive -Path (Join-Path $bloodDir "blood.zip") -DestinationPath (Join-Path $bloodDir "dist") -Force
+          $env:BLOOD_STD_STORE = Join-Path $bloodDir "dist\share\blood\std-store"
+          $env:PATH = (Join-Path $bloodDir "dist\bin") + ";" + $env:PATH
+          ./scripts/build-blood-tools.ps1
+          ./scripts/verify-blood-tools.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blood-tools-windows-x64
+          path: |
+            target/blood-tools/windows-x64/*.exe
+            blood-tools.lock.json

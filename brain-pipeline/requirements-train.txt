@@ -1,0 +1,14 @@
+# Fase 2 — entrenamiento (requiere GPU NVIDIA CUDA; Unsloth)
+--extra-index-url https://download.pytorch.org/whl/cu124
+torch>=2.5
+unsloth>=2025.3
+unsloth_zoo>=2025.3
+trl>=0.12
+peft>=0.13
+transformers>=4.50
+datasets>=2.20
+accelerate>=1.0
+huggingface_hub>=0.26
+sentencepiece
+protobuf
+gguf

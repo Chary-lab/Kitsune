@@ -1,0 +1,108 @@
+namespace audit
+
+/// Detecta marcadores de trabajo pendiente (`todo!()`, `TODO`).
+pub fn has_todo(content: str) -> bool {
+    std.text.contains(content, "todo!()") || std.text.contains(content, "TODO")
+}
+
+/// Detecta uso de `unwrap()`.
+pub fn has_unwrap(content: str) -> bool {
+    std.text.contains(content, ".unwrap()")
+}
+
+/// Detecta posibles secretos expuestos (heurística).
+pub fn has_secret(content: str) -> bool {
+    let c = content.lower()
+    std.text.contains(c, "password") || std.text.contains(c, "api_key") ||
+    std.text.contains(c, "secret_key") || std.text.contains(c, "token =")
+}
+
+/// Puntuación de riesgo de un archivo (mayor = más grave).
+pub fn risk_score(content: str) -> u64 {
+    let score = 0u64
+    if has_todo(content) { score += 1u64 }
+    if has_unwrap(content) { score += 1u64 }
+    if has_secret(content) { score += 5u64 }
+    score
+}
+
+/// Resumen de auditoría para un archivo (cadena vacía si limpio).
+pub fn audit_text(path: str, content: str) -> str {
+    let out = ""
+    if has_todo(content) { out = "${out} todo" }
+    if has_unwrap(content) { out = "${out} unwrap" }
+    if has_secret(content) { out = "${out} secret" }
+    if out == "" {
+        ""
+    } else {
+        "${path}:${out}"
+    }
+}
+
+/// Escanea un directorio y devuelve el reporte agregado.
+pub fn scan_dir(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let report = ""
+    let entries = std.sys.Fs.list(dir)?
+    for e in entries {
+        if e.kind == std.sys.FileKind.File {
+            let path = "${dir}/${e.name}"
+            if e.name.ends_with(".rs") || e.name.ends_with(".blood") || e.name.ends_with(".md") {
+                let content = std.sys.Fs.read_text(path)?
+                let line = audit_text(path, content)
+                if line != "" {
+                    if report == "" {
+                        report = line
+                    } else {
+                        report = "${report}\\n${line}"
+                    }
+                }
+            }
+        } else if e.kind == std.sys.FileKind.Dir {
+            if e.name != ".git" && e.name != "target" && e.name != ".cache" {
+                let sub = scan_dir("${dir}/${e.name}")?
+                if sub != "" {
+                    if report == "" {
+                        report = sub
+                    } else {
+                        report = "${report}\\n${sub}"
+                    }
+                }
+            }
+        }
+    }
+    report
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let report = scan_dir(".")?
+    if report == "" {
+        std.sys.Stdio.write_out("audit: sin hallazgos\\n")?
+    } else {
+        std.sys.Stdio.write_out("${report}\\n")?
+    }
+}
+
+test "detecta todo y unwrap" {
+    assert has_todo("fn x() { todo!() }")
+    assert !has_todo("fn x() { 1 }")
+    assert has_unwrap("let x = y.unwrap()")
+    assert !has_unwrap("let x = y?")
+}
+
+test "detecta secretos" {
+    assert has_secret("let password = \"x\"")
+    assert has_secret("let api_key = \"x\"")
+    assert !has_secret("let name = \"kitsune\"")
+}
+
+test "puntuacion de riesgo" {
+    assert risk_score("todo!()") == 1u64
+    assert risk_score("x.unwrap()") == 1u64
+    assert risk_score("password = \"x\"") == 5u64
+    assert risk_score("limpio") == 0u64
+}
+
+test "audit_text reporta hallazgos" {
+    assert audit_text("a.rs", "todo!()") != ""
+    assert audit_text("b.rs", "limpio") == ""
+}

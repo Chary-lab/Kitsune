@@ -1,0 +1,50 @@
+﻿/target/
+/dist/
+/.cache/
+/resources/blood-tools/*/*.exe
+/resources/blood-tools/*/*.dll
+/resources/blood-tools/*/*.pdb
+/resources/blood-tools/**/blood-tools.lock.json
+/.kitsune/handoffs/
+/.kitsune/archive/
+/.kitsune/memory/
+/.kitsune/permissions.json
+# Estado global/runtime si `.kitsune` se usa como KITSUNE_HOME dentro del repo.
+/.kitsune/preferences.json
+/.kitsune/preferences.json.bak
+/.kitsune/sessions.json
+/.kitsune/sessions.json.bak
+/.kitsune/artifacts/
+/.kitsune/proposals/
+/.kitsune/models_cache.json
+/.kitsune/blood-store/
+/.kitsune/workspace/
+preferences.json
+preferences.json.bak
+sessions.json
+sessions.json.bak
+providers.json
+artifacts/
+proposals/
+models_cache.json
+*.log
+
+# Data Flywheel (salidas de runtime y cachÃ© local)
+brain-pipeline/data/raw/
+brain-pipeline/data/estado/
+brain-pipeline/data/nuevas_unicas.jsonl
+brain-pipeline/data/reporte_*.json
+brain-pipeline/data/train_mix.jsonl
+brain-pipeline/data/entrenamiento.json
+brain-pipeline/out/
+brain-pipeline/__pycache__/
+brain-pipeline/scripts/__pycache__/
+brain-pipeline/worker/node_modules/
+brain-pipeline/worker/.wrangler/
+
+# Solo local (no se publica en el repo)\n/AGENTS.md\n/.kitsune/\n/deploy.local.md\n
+
+# Solo local (no se publica en el repo)
+/AGENTS.md
+/.kitsune/
+/deploy.local.md

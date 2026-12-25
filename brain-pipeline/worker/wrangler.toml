@@ -1,0 +1,11 @@
+﻿name = "kitsune-flywheel"
+main = "index.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Repositorio de dataset PRIVADO de Hugging Face donde se acumulan los aportes.
+HF_DATASET_REPO = "TU_USUARIO/kitsune-flywheel"
+
+# Secretos (nunca los escribas en este archivo):
+#   npx wrangler secret put HF_TOKEN          # token de HF con permiso de escritura
+#   npx wrangler secret put FLYWHEEL_TOKEN    # mismo valor que KITSUNE_FLYWHEEL_TOKEN en los clientes

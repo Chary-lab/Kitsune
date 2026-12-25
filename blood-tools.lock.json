@@ -1,0 +1,197 @@
+{
+    "schema":  1,
+    "blood_toolchain":  "0.0.22",
+    "blood_commit":  "v0.0.22",
+    "targets":  {
+                    "windows-x64":  {
+                                        "triple":  "x86_64-pc-windows-msvc",
+                                        "generated_at":  "2026-12-24T06:33:19Z",
+                                        "binaries":  {
+                                                         "bgrep":  {
+                                                                       "file":  "bgrep.exe",
+                                                                       "source":  "build",
+                                                                       "entry":  "bgrep.main",
+                                                                       "version":  "0.0.22",
+                                                                       "sha256":  "949f5ea65a27555183b33a0c327ccebc40ba707fb754e0f9a3d49cbabbcf0f61",
+                                                                       "compat":  "rg",
+                                                                       "required":  true,
+                                                                       "shim":  "rg"
+                                                                   },
+                                                         "bfd":  {
+                                                                     "file":  "bfd.exe",
+                                                                     "source":  "build",
+                                                                     "entry":  "bfd.main",
+                                                                     "version":  "0.0.22",
+                                                                     "sha256":  "8fb348501db75468ab9a5c76a7659859cd4fe33484c7bd465549df28bd9a495e",
+                                                                     "compat":  "fd",
+                                                                     "required":  true,
+                                                                     "shim":  "fd"
+                                                                 },
+                                                         "bjq":  {
+                                                                     "file":  "bjq.exe",
+                                                                     "source":  "build",
+                                                                     "entry":  "bjq.main",
+                                                                     "version":  "0.0.22",
+                                                                     "sha256":  "f39edbd654732a5c5fd0c1bbc1917abff5cbea07a5b1a73f7ddd110c038d4919",
+                                                                     "compat":  "jq",
+                                                                     "required":  true,
+                                                                     "shim":  "jq"
+                                                                 },
+                                                         "bdu":  {
+                                                                     "file":  "bdu.exe",
+                                                                     "source":  "build",
+                                                                     "entry":  "bdu.main",
+                                                                     "version":  "0.0.22",
+                                                                     "sha256":  "57049836a45db22afad5d94e1773c8e1e191fa0bd128f378cc5c216bf0ee37a7",
+                                                                     "compat":  "du",
+                                                                     "required":  true,
+                                                                     "shim":  "du"
+                                                                 },
+                                                         "bawk":  {
+                                                                      "file":  "bawk.exe",
+                                                                      "source":  "build",
+                                                                      "entry":  "bawk2.main",
+                                                                      "version":  "0.0.22",
+                                                                      "sha256":  "0eba2b0ff07faf82ee54b66cfdd4efd161ecffb60903bded00324c43fdd1889d",
+                                                                      "compat":  "awk",
+                                                                      "required":  true,
+                                                                      "shim":  "awk"
+                                                                  },
+                                                         "bdiff":  {
+                                                                       "file":  "bdiff.exe",
+                                                                       "source":  "build",
+                                                                       "entry":  "bdiff.main",
+                                                                       "version":  "0.0.22",
+                                                                       "sha256":  "21ea7c337dd12f8ecdc76cac9d9fc31710d710938030cfaa31eae3dbacd3b1fa",
+                                                                       "compat":  "diff",
+                                                                       "required":  true,
+                                                                       "shim":  null
+                                                                   },
+                                                         "bbat":  {
+                                                                      "file":  "bbat.exe",
+                                                                      "source":  "build",
+                                                                      "entry":  "bbat.main",
+                                                                      "version":  "0.0.22",
+                                                                      "sha256":  "c0abd292d79dd4b77a5618dec642918077e1a0a9a5e6d473f9fdf95e1d5daa50",
+                                                                      "compat":  "bat",
+                                                                      "required":  true,
+                                                                      "shim":  null
+                                                                  },
+                                                         "blood-loc":  {
+                                                                           "file":  "blood-loc.exe",
+                                                                           "source":  "build",
+                                                                           "entry":  "blood_loc.main",
+                                                                           "version":  "0.0.22",
+                                                                           "sha256":  "05235aeb71ebab19009e7651f67791b1ecab42b41c673628166e326929ce0bf5",
+                                                                           "compat":  "loc",
+                                                                           "required":  true,
+                                                                           "shim":  null
+                                                                       },
+                                                         "bsed":  {
+                                                                      "file":  "bsed.exe",
+                                                                      "source":  "build",
+                                                                      "entry":  "bsed.main",
+                                                                      "version":  "0.0.22",
+                                                                      "sha256":  "61297796fac4440852b401a1fdfcd93418e934457ad2154b338aa5836999dac5",
+                                                                      "compat":  "sed",
+                                                                      "required":  false,
+                                                                      "shim":  null
+                                                                  },
+                                                         "bsort":  {
+                                                                       "file":  "bsort.exe",
+                                                                       "source":  "build",
+                                                                       "entry":  "bsort.main",
+                                                                       "version":  "0.0.22",
+                                                                       "sha256":  "c8b4aa2d4d02cc60ba22bca3e824e51623d8386bd30d234383681a31e4cd8a5d",
+                                                                       "compat":  "sort",
+                                                                       "required":  false,
+                                                                       "shim":  null
+                                                                   },
+                                                         "bwc":  {
+                                                                     "file":  "bwc.exe",
+                                                                     "source":  "build",
+                                                                     "entry":  "bwc.main",
+                                                                     "version":  "0.0.22",
+                                                                     "sha256":  "6044e49cdac6c6d746e645b1632f9daf1fe6ecc982a4a155b9157135b6d942ab",
+                                                                     "compat":  "wc",
+                                                                     "required":  false,
+                                                                     "shim":  null
+                                                                 },
+                                                         "bmd":  {
+                                                                     "file":  "bmd.exe",
+                                                                     "source":  "build",
+                                                                     "entry":  "bmd.main",
+                                                                     "version":  "0.0.22",
+                                                                     "sha256":  "b646d556b695f7f8c3908e49f180492c90063f21a2fe537651167fef857eeb5a",
+                                                                     "compat":  "md",
+                                                                     "required":  false,
+                                                                     "shim":  null
+                                                                 },
+                                                         "bcsv":  {
+                                                                      "file":  "bcsv.exe",
+                                                                      "source":  "build",
+                                                                      "entry":  "bcsv.main",
+                                                                      "version":  "0.0.22",
+                                                                      "sha256":  "d3cc7e7b3c9dc8fda94a5f452c335001d6ddcecfa827f18a295e5208a90eba3b",
+                                                                      "compat":  "csv",
+                                                                      "required":  false,
+                                                                      "shim":  null
+                                                                  },
+                                                         "btoml":  {
+                                                                       "file":  "btoml.exe",
+                                                                       "source":  "build",
+                                                                       "entry":  "btoml.main",
+                                                                       "version":  "0.0.22",
+                                                                       "sha256":  "0d8805a39cd77079a8a970808bdbb19f53e9b7bdd49dcea909f0634292261a1e",
+                                                                       "compat":  "toml",
+                                                                       "required":  false,
+                                                                       "shim":  null
+                                                                   },
+                                                         "bfzf":  {
+                                                                      "file":  "bfzf.exe",
+                                                                      "source":  "build",
+                                                                      "entry":  "bfzf.main",
+                                                                      "version":  "0.0.22",
+                                                                      "sha256":  "a2d2de6df4a887ae8b78bb2484749053016ddbfcb14a889ae3a3b2bf1a6210fd",
+                                                                      "compat":  "fzf",
+                                                                      "required":  false,
+                                                                      "shim":  null
+                                                                  },
+                                                         "bsqlite":  {
+                                                                         "file":  "bsqlite.exe",
+                                                                         "source":  "build",
+                                                                         "entry":  "bsqlitecli.main",
+                                                                         "version":  "0.0.22",
+                                                                         "sha256":  "6e488bf26dcecaa0cf3111399d2c77bc4802ea6d9d2651c23aad87430355cd7b",
+                                                                         "compat":  "sqlite",
+                                                                         "required":  false,
+                                                                         "shim":  null
+                                                                     },
+                                                         "bhash":  {
+                                                                       "file":  "bhash.exe",
+                                                                       "source":  "build",
+                                                                       "entry":  "bhash.main",
+                                                                       "version":  "0.0.22",
+                                                                       "sha256":  "907a93c5fe2e043f1f205598b27e3dd03eb9908b733c1016bda9cca485fd5963",
+                                                                       "compat":  "hash",
+                                                                       "required":  false,
+                                                                       "shim":  null
+                                                                   }
+                                                     }
+                                    },
+                    "linux-x64":  {
+                                      "triple":  "x86_64-unknown-linux-gnu",
+                                      "generated_at":  null,
+                                      "binaries":  {
+
+                                                   }
+                                  },
+                    "macos-arm64":  {
+                                        "triple":  "aarch64-apple-darwin",
+                                        "generated_at":  null,
+                                        "binaries":  {
+
+                                                     }
+                                    }
+                }
+}
