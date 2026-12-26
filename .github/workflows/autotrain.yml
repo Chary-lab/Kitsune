@@ -31,7 +31,7 @@ env:
 
 jobs:
   lanzar-kaggle:
-    name: Entrenar Kitsune 1.0.0-0.8B en Kaggle (GPU)
+    name: Entrenar Kitsune 0.8B en Kaggle (GPU)
     if: vars.KAGGLE_KERNEL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 300
@@ -71,7 +71,7 @@ jobs:
 
           src = pathlib.Path("brain-pipeline/kaggle/kaggle_train.py").read_text(encoding="utf-8")
           src = src.replace('"TU_USUARIO/kitsune-flywheel"', json.dumps(dataset))
-          src = src.replace('"TU_USUARIO/Kitsune-1.0-0.8B-GGUF"', json.dumps(model))
+          src = src.replace('"TU_USUARIO/Kitsune-0.8B-GGUF"', json.dumps(model))
           # El token y el flag solo se incrustan en la versión privada que se sube a Kaggle;
           # nunca se escriben en el repositorio ni en los logs.
           inject = "from __future__ import annotations\nimport os as _os\n"

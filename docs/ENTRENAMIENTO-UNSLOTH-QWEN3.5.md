@@ -200,7 +200,7 @@ SFTConfig(
 | `QLORA` | `0` | **No usar** en Qwen3.5; solo emergencia explícita. |
 | `SEED` | `3407` | Reproducibilidad. |
 | `GGUF_METHODS` | `q4_k_m,UD-Q4_K_XL` | Orden de intentos de exportación; el motor local exige `Q4_K_M`. |
-| `NOMBRE_GGUF` | `Kitsune-1.0-0.8B-Q4_K_M.gguf` | Nombre estable que descargan los clientes. |
+| `NOMBRE_GGUF` | `Kitsune-0.8B-Q4_K_M.gguf` | Nombre estable que descargan los clientes. |
 | `MIN_NUEVAS` | `1000` | Umbral semanal (Unsloth recomienda >1.000 filas). |
 | `MAX_COMUNIDAD` | `7000` | Tope de comunidad en el replay acumulativo. |
 | `PROPORCION_BASE` | `0.30` | 30% base curada para evitar *Model Collapse*. |
@@ -346,8 +346,8 @@ comprueba que la máscara deja tokens útiles antes de llamar a `trainer.train()
 - `model.save_pretrained_gguf(dir, tokenizer, quantization_method="q4_k_m")` es el método oficial
   para `llama.cpp`/Ollama/Unsloth Studio. Kitsune prueba `q4_k_m` y, como fallback,
   `UD-Q4_K_XL`; guarda el GGUF mayor con el nombre canónico
-  `Kitsune-1.0-0.8B-Q4_K_M.gguf` y conserva el `mmproj` de visión como
-  `Kitsune-1.0-0.8B-Q4_K_M-mmproj-F16.gguf`.
+  `Kitsune-0.8B-Q4_K_M.gguf` y conserva el `mmproj` de visión como
+  `Kitsune-0.8B-Q4_K_M-mmproj-F16.gguf`.
 - Antes de exportar se guarda el adaptador LoRA (`out/lora`) y el tokenizer; el `flywheel_meta.json`
   registra métricas, hashes y versiones del entorno.
 - **Misma plantilla de chat y mismo EOS al inferir**: Unsloth señala que la causa más común de que
@@ -359,7 +359,7 @@ comprueba que la máscara deja tokens útiles antes de llamar a `trainer.train()
   conservar el formato `<tool_response>`.
 
 ```bash
-llama-cli -m "/ruta/Kitsune-1.0-0.8B-Q4_K_M.gguf" \
+llama-cli -m "/ruta/Kitsune-0.8B-Q4_K_M.gguf" \
   --conversation --single-turn --jinja \
   -p "¿Qué hace read_file? Responde en una frase." --temp 0 -n 64
 ```
@@ -464,9 +464,27 @@ UNSLOTH_COMPILE_DISABLE=1     # diagnóstico de problemas de compilación (más 
 3. **Lanzar kernel manual** con `KITSUNE_SEED_MODE=1`, `BASE_MODEL=unsloth/Qwen3.5-0.8B`,
    `HF_DATASET_REPO` y `HF_MODEL_REPO` reales, `HF_TOKEN` inyectado solo en la copia privada y
    acelerador `NvidiaTeslaT4`. El kernel detecta `seed_15k.jsonl` + `base_curada_4500.jsonl`.
-4. Tras publicar, activar en los clientes `KITSUNE_MODEL_REPO=recargarcod1/Kitsune-1.0-0.8B-GGUF`
-   (o cambiar el default cuando el modelo corregido pase la evaluación); el flywheel semanal
-   sigue solo con `MIN_NUEVAS=1000`, `PROPORCION_GENERAL_MIN=0.25` y replay acumulativo.
+4. Tras publicar y superar la evaluación, el repo comunitario
+   `recargarcod1/Kitsune-0.8B-GGUF` vuelve a ser el modelo por defecto del cliente (con
+   auto-actualización); la base limpia queda como fallback o con
+   `KITSUNE_MODEL_REPO=unsloth/Qwen3.5-0.8B-GGUF`. El flywheel semanal sigue solo con
+   `MIN_NUEVAS=1000`, `PROPORCION_GENERAL_MIN=0.25` y replay acumulativo.
+
+### Resultado real del reentrenamiento 15k (26/12/2026)
+
+- **Modelo publicado:** `1.1.0` en `recargarcod1/Kitsune-0.8B-GGUF`
+  (`Kitsune-0.8B-Q4_K_M.gguf`, sha256 `1b806be117214de44f5396a1d84ed713d4900372932b85b4955f496a5a843b7f`,
+  547.314.272 bytes + `mmproj`).
+- **Entrenamiento:** 15.000 ejemplos (10.500 nuevas + 4.500 base; 4.495 generales = 29,97%),
+  1 época, LoRA 16-bit (r=16, alpha=16, 7 módulos), fp16 en T4, batch efectivo 16, máscara de
+  respuestas verificada, longitudes máx. 1029 tokens (`max_len=2048`).
+- **Evaluación (136 tareas):** `score_global` 0.2301 → **0.8614** (+63,1 pts);
+  `tool_call_rate`, `json_valido_rate`, `primer_tool_ok_rate`, `args_ok_rate` y `think_ok_rate`
+  **100%**; `verificacion_rate` 20%; `general_ok_rate` 88,9% → 80,6%;
+  `general_sin_tools_rate` **100%** (sin herramientas ante saludos/preguntas generales).
+- **Lección:** mezclar ~30% `general_chat` + ~70% trayectorias con JSON estricto corrigió la
+  regresión tool-only del `1.1.0` anterior. La puerta de calidad de `3_publicar.py`
+  (`EVAL_MIN_DELTA=0.0`, `EVAL_MIN_GENERAL_SIN_TOOLS=0.85`) bloquea futuras regresiones.
 
 ## 9. Fuentes oficiales de Unsloth
 

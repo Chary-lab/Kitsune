@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paso 2 del Data Flywheel: entrena Kitsune 1.0 0.8B (Unsloth) con 70% nuevas + 30% base.
+"""Paso 2 del Data Flywheel: entrena Kitsune 0.8B (Unsloth) con 70% nuevas + 30% base.
 
 Guía obligatoria antes de cambiar hiperparámetros o el kernel:
 ``docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md`` (consejos oficiales de Unsloth para Qwen3.5-0.8B).
@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from comun import (
+    ARCHIVO_GGUF,
     DATA,
     RAIZ,
     ahora_utc,
@@ -37,6 +38,7 @@ from comun import (
     escribir_jsonl,
     guardar_json,
     leer_jsonl,
+    normalizar_archivo_modelo,
     publicar_github_output,
     trayectoria_valida,
 )
@@ -619,7 +621,8 @@ def entrenar(args, mezcla: list[dict], out_dir: Path, n_nuevas: int, n_base: int
 
     metodos = [m.strip() for m in env("GGUF_METHODS", "q4_k_m,UD-Q4_K_XL").split(",") if m.strip()]
     ggufs, metodo = exportar_gguf(model, tokenizer, out_dir, metodos)
-    nombre_gguf = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-Q4_K_M.gguf")
+    nombre_env = env("NOMBRE_GGUF", ARCHIVO_GGUF)
+    nombre_gguf = normalizar_archivo_modelo(nombre_env) or ARCHIVO_GGUF
     destinos = publicar_ggufs(ggufs, out_dir, nombre_gguf)
     shutil.rmtree(out_dir / "export", ignore_errors=True)
 

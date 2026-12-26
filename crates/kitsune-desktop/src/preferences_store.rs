@@ -131,6 +131,9 @@ pub struct Preferences {
     /// Envío anónimo de mejoras verificadas al Data Flywheel (opt-out en Ajustes → Preferencias).
     #[serde(default = "default_true")]
     pub flywheel_opt_in: bool,
+    /// Mostrar el bloque de razonamiento en el chat (Ajustes → Apariencia).
+    #[serde(default = "default_true")]
+    pub show_reasoning: bool,
 }
 
 impl Default for Preferences {
@@ -164,6 +167,7 @@ impl Default for Preferences {
             onboarding_completed: false,
             keep_in_background: false,
             flywheel_opt_in: true,
+            show_reasoning: true,
         }
     }
 }
@@ -265,6 +269,7 @@ pub fn snapshot(state: &AppState) -> Preferences {
         onboarding_completed: state.onboarding_completed,
         keep_in_background: state.keep_in_background,
         flywheel_opt_in: state.flywheel_opt_in,
+        show_reasoning: state.show_reasoning,
     }
 }
 
@@ -317,8 +322,8 @@ pub fn apply(state: &mut AppState, prefs: &Preferences, keep_cli_model: bool) {
 
     if !keep_cli_model && !prefs.active_model.trim().is_empty() {
         let active = match prefs.active_model.trim() {
-            // Migración de preferencias antiguas: el id local pasó a llevar el SemVer completo.
-            "kitsune-1.0-0.8b" => crate::agent::models::LOCAL_MODEL_ID,
+            // Migración de preferencias antiguas: ids locales con el antiguo SemVer/nombre.
+            "kitsune-1.0-0.8b" | "kitsune-1.0.0-0.8b" => crate::agent::models::LOCAL_MODEL_ID,
             otra => otra,
         };
         if state
@@ -390,6 +395,7 @@ pub fn apply(state: &mut AppState, prefs: &Preferences, keep_cli_model: bool) {
     state.onboarding_completed = prefs.onboarding_completed;
     state.keep_in_background = prefs.keep_in_background;
     state.flywheel_opt_in = prefs.flywheel_opt_in;
+    state.show_reasoning = prefs.show_reasoning;
 }
 
 /// Restringe el acceso al archivo de preferencias al usuario actual (best-effort).
@@ -514,6 +520,7 @@ mod tests {
             onboarding_completed: true,
             keep_in_background: true,
             flywheel_opt_in: true,
+            show_reasoning: false,
         };
         save_preferences(&path, &prefs).unwrap();
         let loaded = load_preferences(&path).expect("preferencias cargadas");
@@ -536,6 +543,7 @@ mod tests {
         assert_eq!(loaded.font_family, "JetBrains Mono");
         assert!(!loaded.use_agents_md);
         assert!(!loaded.use_skill_md);
+        assert!(!loaded.show_reasoning);
         assert_eq!(loaded.disabled_tools, vec!["exec_shell".to_string()]);
         assert_eq!(loaded.disabled_models, vec!["modelo-oculto".to_string()]);
         assert_eq!(loaded.disabled_mcp_servers, vec!["servidor-x".to_string()]);
@@ -1103,7 +1111,12 @@ mod tests {
                 cred.key = "sk-openai-test-123456".into();
             }
         }
-        let gpt = state.models[0].clone();
+        let gpt = state
+            .models
+            .iter()
+            .find(|m| m.key_env == "OPENAI_API_KEY")
+            .cloned()
+            .expect("modelo OpenAI en el catálogo");
         assert!(state.model_has_key(&gpt));
         state.set_provider_disabled("OPENAI_API_KEY", &gpt.provider_label, true);
         assert!(!state.model_has_key(&gpt));

@@ -11,7 +11,7 @@ Este directorio contiene el runner de Kaggle y la metadata del kernel semanal. E
 
 | Kernel | Tipo | Uso |
 |---|---|---|
-| `recargarcod/kitsune-1-0-flywheel-recargarcod` | Notebook privado | **Beta manual** del 25/12/2026 con el seed de 10k (7.000 nuevas + 3.000 base). Publicó el `1.1.0` tool-only, retirado después por romper la conversación general. |
+| `recargarcod/kitsune-1-0-flywheel-recargarcod` | Notebook privado | **Reentrenamiento manual 15k** (25-26/12/2026, `KITSUNE_SEED_MODE=1`, 10.500 nuevas + 4.500 base, ~30% general). Publicó el `1.1.0` corregido: `score_global` 0.2301 → 0.8614 (+63,1 pts), tool calls/JSON 100%, `general_sin_tools_rate` 100%. El `1.1.0` tool-only anterior (10k) fue retirado. |
 | `recargarcod/kitsune-flywheel-weekly` | Kernel **notebook** privado | Kernel semanal generado por `.github/workflows/autotrain.yml` (`variable KAGGLE_KERNEL`). El workflow lo actualiza y lo lanza; no se ejecuta desde el repo público directamente. (El tipo `script` fallaba en Kaggle en la fase `nbconvert`; por eso se genera un `.ipynb` de una celda.) |
 
 ## Flujo autónomo semanal (GitHub Actions → Kaggle → HF)
@@ -47,7 +47,7 @@ Este directorio contiene el runner de Kaggle y la metadata del kernel semanal. E
      Qwen3.5; sin fallback silencioso a 4-bit), `r=16/alpha=16`, batch efectivo 16 (2×8),
      `lr=2e-4`, `MAX_LEN=2048` (override por entorno), packing automático, warmup ~5%, máscara de
      respuestas verificada y exporta GGUF `q4_k_m`
-     (`Kitsune-1.0-0.8B-Q4_K_M.gguf` + `mmproj`), calcula SemVer y publica en HF;
+     (`Kitsune-0.8B-Q4_K_M.gguf` + `mmproj`), calcula SemVer y publica en HF;
    - evalúa antes/después sobre las **136 tareas** de `eval_set.jsonl` (100 de código + 36
      generales; las generales exigen responder sin tool calls);
    - actualiza `state/version.json`, `state/ultima_publicacion.json` y
@@ -82,7 +82,7 @@ Archivos del dataset privado para el entrenamiento manual:
 # Desde la raíz del repo (requiere kaggle CLI autenticado con KAGGLE_API_TOKEN)
 $env:KAGGLE_KERNEL = "recargarcod/kitsune-flywheel-weekly"
 $env:HF_DATASET_REPO = "recargarcod1/kitsune-flywheel"
-$env:HF_MODEL_REPO = "recargarcod1/Kitsune-1.0-0.8B-GGUF"
+$env:HF_MODEL_REPO = "recargarcod1/Kitsune-0.8B-GGUF"
 $env:HF_TOKEN = "<token>"
 python -m kaggle kernels push -p <carpeta-generada> --accelerator NvidiaTeslaT4
 ```
@@ -95,10 +95,10 @@ temporal privada.
 
 - Antes de cambiar hiperparámetros o dependencias de entrenamiento, consulta
   `docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md` (consejos oficiales de Unsloth para Qwen3.5-0.8B).
-- **Reset a base 1.0.0**: el kernel por defecto entrena desde `unsloth/Qwen3.5-0.8B`; los
-  clientes usan por defecto la base limpia `unsloth/Qwen3.5-0.8B-GGUF` y solo adoptan
-  `recargarcod1/Kitsune-1.0-0.8B-GGUF` si se define `KITSUNE_MODEL_REPO` (o cuando el repo
-  comunitario tenga una versión corregida y se vuelva a activar).
+- **Modelo por defecto**: el kernel siempre entrena desde la base limpia
+  `unsloth/Qwen3.5-0.8B`. Tras el reentrenamiento 15k corregido (`1.1.0`), los clientes usan
+  por defecto `recargarcod1/Kitsune-0.8B-GGUF` y se auto-actualizan; la base limpia
+  `unsloth/Qwen3.5-0.8B-GGUF` queda como fallback o si se define `KITSUNE_MODEL_REPO`.
 - **Los kernels de tipo `script` fallan en Kaggle** (`nbconvert` intenta leer el `.py` como
   notebook): el workflow y el lanzamiento manual generan un `.ipynb` de una celda
   (`kernel_type: notebook`, `code_file: kaggle_train.ipynb`).

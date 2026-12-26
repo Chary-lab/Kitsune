@@ -61,6 +61,7 @@ pub fn render_message(
     msg: UiMessage,
     checkpoints: &[Checkpoint],
     plan: bool,
+    show_reasoning: bool,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     if is_empty_assistant_shell(&msg) {
@@ -200,18 +201,24 @@ pub fn render_message(
                                 .text_color(theme::text_muted())
                                 .child("Kitsune"),
                         )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme::text_dim())
-                                .child(format!("paso {iteration}")),
-                        ),
+                        // El número de paso solo aporta cuando hay varios pasos
+                        // (bucle de herramientas); en una respuesta única sobra.
+                        .when(iteration > 1, |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme::text_dim())
+                                    .child(format!("paso {iteration}")),
+                            )
+                        }),
                 )
                 .child(badges);
             col = col.child(header);
 
             // ----- Kitsune Thought: fila inline sin borde, chevron `>` -----
-            if !reasoning.trim().is_empty() || reasoning_active {
+            // Si el usuario desactiva el razonamiento en Ajustes → Apariencia,
+            // el chat solo muestra el mensaje final (sin fila ni bloque).
+            if show_reasoning && (!reasoning.trim().is_empty() || reasoning_active) {
                 let open = reasoning_open;
                 let toggle_id = id;
                 let live_secs = if reasoning_active {
@@ -304,26 +311,37 @@ pub fn render_message(
                     );
                 col = col.child(toggle);
                 if open {
-                    col = col.child(
-                        div()
-                            .id(SharedString::from(format!("reason-body-{toggle_id}")))
-                            .min_w_0()
-                            .max_h(px(260.))
-                            .overflow_hidden()
-                            .overflow_y_scroll()
-                            .px(px(14.))
-                            .py(px(10.))
-                            .ml(px(6.))
-                            .bg(gpui::rgba(0xFFFFFF05))
-                            .border_1()
-                            .border_color(gpui::rgba(0xFFFFFF0A))
-                            .rounded(px(10.))
-                            .text_size(px(12.5))
-                            .line_height(px(19.))
-                            .text_color(theme::text_muted())
-                            .whitespace_normal()
-                            .child(reasoning),
-                    );
+                    // El cuerpo largo se acota a 260px con scroll vertical real
+                    // (altura fija para que el contenedor sea desplazable y el
+                    // final del razonamiento nunca quede cortado).
+                    let reasoning_long =
+                        reasoning.lines().count() > 12 || reasoning.chars().count() > 900;
+                    let mut body = div()
+                        .id(SharedString::from(format!("reason-body-{toggle_id}")))
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .occlude()
+                        .pl(px(13.))
+                        .py(px(8.))
+                        .pr(px(18.))
+                        .ml(px(6.))
+                        .bg(gpui::rgba(0xFFFFFF04))
+                        .border_l_2()
+                        .border_color(gpui::rgba(0xFFFFFF1A))
+                        .rounded(px(6.))
+                        .text_size(px(12.5))
+                        .line_height(px(19.))
+                        .text_color(theme::text_muted())
+                        .whitespace_normal()
+                        .child(reasoning.clone());
+                    body = if reasoning_long {
+                        body.h(px(260.))
+                    } else {
+                        body.max_h(px(260.))
+                    };
+                    col = col.child(body);
                 }
             }
 
@@ -336,6 +354,7 @@ pub fn render_message(
                         div()
                             .w_full()
                             .min_w_0()
+                            .overflow_hidden()
                             .text_size(px(13.5))
                             .line_height(px(21.))
                             .text_color(theme::text())
@@ -345,7 +364,7 @@ pub fn render_message(
                 } else {
                     col = col.child(render_markdown_lite(&text, cx));
                 }
-            } else if streaming && tools.is_empty() {
+            } else if streaming && tools.is_empty() && !reasoning_active {
                 col = col.child(
                     div()
                         .text_size(px(13.))

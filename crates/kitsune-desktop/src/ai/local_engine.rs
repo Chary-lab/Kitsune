@@ -1,12 +1,15 @@
-//! Motor LLM local gratuito ("Modo Gratuito Comunitario"): modelo **Kitsune 1.0.0-0.8B**
-//! servido por el host embebido **Kitsune Power** (`llama.cpp` vía `llama-cpp-2` + GGUF).
+//! Motor LLM local gratuito ("Modo Gratuito Comunitario"): modelo **Kitsune 0.8B**
+//! (la versión SemVer se lee de `version.json`, p. ej. `Kitsune 1.1.0-0.8B`) servido por el
+//! host embebido **Kitsune Power** (`llama.cpp` vía `llama-cpp-2` + GGUF).
 //!
 //! - Todo corre compilado dentro del binario (sin `ollama`, `llama-server` ni binarios externos).
-//! - Por defecto se usa la **base limpia** `Qwen3.5-0.8B-Q4_K_M.gguf` (~533 MB) desde
-//!   `unsloth/Qwen3.5-0.8B-GGUF`, con progreso hacia la UI (`LocalProgress`) y caché en
-//!   `<state_dir>/models/` bajo la identidad Kitsune 1.0.0-0.8B. El repo comunitario del
-//!   Flywheel (`KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO`) es opt-in: descarga
-//!   `Kitsune-1.0-0.8B-Q4_K_M.gguf` y lo actualiza al cambiar la revisión `main`.
+//! - Por defecto se usa el repo comunitario del Flywheel `recargarcod1/Kitsune-0.8B-GGUF`
+//!   (`Kitsune-0.8B-Q4_K_M.gguf`, nombre estable **sin versión**), con progreso hacia la UI
+//!   (`LocalProgress`) y caché en `<state_dir>/models/`; se auto-actualiza al cambiar la
+//!   revisión `main` y el SemVer se lee de `version.json` (la etiqueta visible es
+//!   `Kitsune {version}-0.8B`). La base limpia `unsloth/Qwen3.5-0.8B-GGUF` queda como
+//!   fallback si el repo comunitario falla o si se fuerza con `KITSUNE_MODEL_REPO`.
+//!   Los nombres legados con «1.0» se normalizan automáticamente a los estables.
 //! - GPU/CPU automático: si el binario se compiló con `--features gpu-cuda` / `gpu-metal` y se
 //!   detecta NVIDIA (`nvcuda.dll` / `libcuda.so`) o Apple Metal, se descargan capas a la GPU;
 //!   si falla o no existe, se cae silenciosamente a CPU multihilo.
@@ -34,14 +37,22 @@ use tokio::sync::mpsc;
 use crate::agent::client::{CancelFlag, ChatRequest, LlmError, StreamEvent, StreamOutcome};
 use crate::agent::context::Role;
 use crate::agent::events::LocalModelPhase;
-use crate::agent::models::TokenUsage;
+use crate::agent::models::{LOCAL_MODEL_DISPLAY, TokenUsage};
 
-/// Repo GGUF base por defecto (cero configuración, primera ejecución): base limpia.
+/// Repo comunitario del Flywheel usado por defecto (auto-actualización sin configuración).
+/// Nombre estable **sin versión**: el SemVer vive en `version.json` y la UI.
+pub const DEFAULT_COMMUNITY_MODEL_REPO: &str = "recargarcod1/Kitsune-0.8B-GGUF";
+/// Repo GGUF base limpia de fallback (si el comunitario falla o se fuerza por entorno).
 pub const BASE_MODEL_REPO: &str = "unsloth/Qwen3.5-0.8B-GGUF";
 /// Archivo GGUF base (~533 MB) con cuantización K estándar.
 pub const BASE_MODEL_FILE: &str = "Qwen3.5-0.8B-Q4_K_M.gguf";
-/// Nombre del GGUF comunitario (Kitsune 1.0.0-0.8B) publicado por el Data Flywheel.
-pub const KITSUNE_MODEL_FILE: &str = "Kitsune-1.0-0.8B-Q4_K_M.gguf";
+/// Nombre estable **sin versión** del GGUF comunitario publicado por el Data Flywheel.
+/// El SemVer no va en el nombre: vive en `version.json` / `flywheel_meta.json` / la UI.
+pub const KITSUNE_MODEL_FILE: &str = "Kitsune-0.8B-Q4_K_M.gguf";
+/// Nombres legados (hasta 1.1.0) que se normalizan en caliente para no romper configuración.
+const LEGACY_KITSUNE_MODEL_FILE: &str = "Kitsune-1.0-0.8B-Q4_K_M.gguf";
+const LEGACY_MODEL_REPO_SUFFIX: &str = "/Kitsune-1.0-0.8B-GGUF";
+const STABLE_MODEL_REPO_SUFFIX: &str = "/Kitsune-0.8B-GGUF";
 /// Presupuesto máximo de pensamiento por bloque `…` (en tokens aproximados).
 pub const THINK_BUDGET_TOKENS: usize = 300;
 /// Aproximación de caracteres por token para medir el pensamiento en streaming.
@@ -109,6 +120,24 @@ fn env_nonempty(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Migra el slug legado del repo comunitario (con «1.0» en el nombre) al repo estable
+/// sin versión, preservando el usuario/org (`recargarcod1/...`).
+fn normalizar_repo_modelo(repo: &str) -> String {
+    match repo.strip_suffix(LEGACY_MODEL_REPO_SUFFIX) {
+        Some(base) => format!("{base}{STABLE_MODEL_REPO_SUFFIX}"),
+        None => repo.to_string(),
+    }
+}
+
+/// Migra el nombre legado del GGUF comunitario al nombre estable sin versión.
+fn normalizar_archivo_modelo(file: &str) -> String {
+    if file == LEGACY_KITSUNE_MODEL_FILE {
+        KITSUNE_MODEL_FILE.to_string()
+    } else {
+        file.to_string()
+    }
+}
+
 /// Directorio de estado (`KITSUNE_HOME` o `~/.kitsune`), usado para la caché del GGUF.
 fn state_dir() -> PathBuf {
     if let Some(home) = env_nonempty("KITSUNE_HOME") {
@@ -129,21 +158,27 @@ struct ModelSource {
 }
 
 impl ModelSource {
-    /// Fuente efectiva del GGUF: `KITSUNE_MODEL_REPO` (repo comunitario del Flywheel) y
-    /// `KITSUNE_MODEL_FILE`, o por defecto la **base limpia** `unsloth/Qwen3.5-0.8B-GGUF`.
-    /// El repo comunitario es opt-in hasta que el reentrenamiento publique un modelo corregido.
-    /// `HF_TOKEN` se usa si el repo es privado.
+    /// Fuente efectiva del GGUF: `KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO` y
+    /// `KITSUNE_MODEL_FILE`, o por defecto el repo comunitario del Flywheel
+    /// (`recargarcod1/Kitsune-0.8B-GGUF`, nombre estable sin versión), que se auto-actualiza al
+    /// cambiar la revisión `main`. La base limpia queda como fallback o se fuerza por entorno.
+    /// Los slugs/nombres legados con «1.0» se normalizan a los estables. `HF_TOKEN` se usa si el
+    /// repo es privado.
     fn from_env() -> Self {
-        let repo = env_nonempty("KITSUNE_MODEL_REPO")
-            .or_else(|| env_nonempty("KITSUNE_COMMUNITY_MODEL_REPO"))
-            .unwrap_or_else(|| BASE_MODEL_REPO.to_string());
-        let file = env_nonempty("KITSUNE_MODEL_FILE").unwrap_or_else(|| {
-            if repo == BASE_MODEL_REPO {
-                BASE_MODEL_FILE.to_string()
-            } else {
-                KITSUNE_MODEL_FILE.to_string()
-            }
-        });
+        let repo = normalizar_repo_modelo(
+            &env_nonempty("KITSUNE_MODEL_REPO")
+                .or_else(|| env_nonempty("KITSUNE_COMMUNITY_MODEL_REPO"))
+                .unwrap_or_else(|| DEFAULT_COMMUNITY_MODEL_REPO.to_string()),
+        );
+        let file = env_nonempty("KITSUNE_MODEL_FILE")
+            .map(|archivo| normalizar_archivo_modelo(&archivo))
+            .unwrap_or_else(|| {
+                if repo == BASE_MODEL_REPO {
+                    BASE_MODEL_FILE.to_string()
+                } else {
+                    KITSUNE_MODEL_FILE.to_string()
+                }
+            });
         Self { repo, file }
     }
 }
@@ -167,15 +202,14 @@ fn set_current_version(version: &str) {
     }
 }
 
-/// Etiqueta visible del modelo local con su SemVer actual (`Kitsune 1.0.0-0.8B`,
-/// `Kitsune 1.1.0-0.8B`, ?).
+/// Etiqueta visible del modelo local con su SemVer actual (`Kitsune 1.1.0-0.8B`).
+/// Si aún no se conoce la versión (antes de resolver `version.json`), usa la marca sin
+/// versión `Kitsune 0.8B` para no mostrar un SemVer desactualizado.
 pub fn current_model_label() -> String {
-    let version = CURRENT_VERSION
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone())
-        .unwrap_or_else(|| "1.0.0".to_string());
-    format!("Kitsune {version}-0.8B")
+    match CURRENT_VERSION.lock().ok().and_then(|guard| guard.clone()) {
+        Some(version) => format!("Kitsune {version}-0.8B"),
+        None => LOCAL_MODEL_DISPLAY.to_string(),
+    }
 }
 
 fn device_label() -> String {
@@ -361,7 +395,9 @@ async fn prepare_model(
         phase: LocalModelPhase::Checking,
         bytes: 0,
         total: 0,
-        message: Some("Kitsune Power · comprobando Kitsune 1.0.0-0.8B…".to_string()),
+        message: Some(format!(
+            "Kitsune Power · comprobando {LOCAL_MODEL_DISPLAY}…"
+        )),
     });
     let token = env_nonempty("HF_TOKEN");
     let client = reqwest::Client::builder()
@@ -393,7 +429,9 @@ async fn prepare_model(
                     phase: LocalModelPhase::Checking,
                     bytes,
                     total: bytes,
-                    message: Some("Sin conexión: usando Kitsune 1.0.0-0.8B en caché.".to_string()),
+                    message: Some(format!(
+                        "Sin conexión: usando {LOCAL_MODEL_DISPLAY} en caché."
+                    )),
                 });
                 let version = std::fs::read_to_string(dir.join("version.txt"))
                     .ok()
@@ -456,7 +494,7 @@ async fn prepare_model(
             bytes: 0,
             total,
             message: Some(format!(
-                "Kitsune Power · descargando Kitsune 1.0.0-0.8B ({:.0} MB)",
+                "Kitsune Power · descargando {LOCAL_MODEL_DISPLAY} ({:.0} MB)",
                 total as f64 / 1_048_576.0
             )),
         });
@@ -514,7 +552,7 @@ async fn prepare_model(
                 bytes: downloaded,
                 total,
                 message: Some(format!(
-                    "Kitsune Power · descargando Kitsune 1.0.0-0.8B{percent}…"
+                    "Kitsune Power · descargando {LOCAL_MODEL_DISPLAY}{percent}…"
                 )),
             });
         }
@@ -547,7 +585,9 @@ async fn prepare_model(
         phase: LocalModelPhase::Downloading,
         bytes: downloaded,
         total: total.max(downloaded),
-        message: Some("Kitsune 1.0.0-0.8B descargado; cargando en Kitsune Power…".to_string()),
+        message: Some(format!(
+            "{LOCAL_MODEL_DISPLAY} descargado; cargando en Kitsune Power…"
+        )),
     });
     Ok(PreparedModel {
         key,
@@ -581,16 +621,15 @@ async fn build_engine(
     on_progress: &mut (dyn FnMut(LocalProgress) + Send),
 ) -> Result<(LlamaModel, bool), LlmError> {
     let use_gpu = gpu_enabled();
-    let loading_msg = if use_gpu {
-        "Kitsune Power · cargando Kitsune 1.0.0-0.8B (GPU)…"
-    } else {
-        "Kitsune Power · cargando Kitsune 1.0.0-0.8B (CPU multihilo)…"
-    };
+    let loading_msg = format!(
+        "Kitsune Power · cargando {LOCAL_MODEL_DISPLAY} ({})…",
+        if use_gpu { "GPU" } else { "CPU multihilo" }
+    );
     on_progress(LocalProgress {
         phase: LocalModelPhase::Loading,
         bytes: 0,
         total: 0,
-        message: Some(loading_msg.to_string()),
+        message: Some(loading_msg),
     });
     let mut errors: Vec<String> = Vec::new();
     if use_gpu {
@@ -614,7 +653,7 @@ async fn build_engine(
         Err(err) => {
             errors.push(format!("CPU: {err}"));
             Err(LlmError::Network(format!(
-                "no se pudo cargar Kitsune 1.0.0-0.8B en Kitsune Power: {}",
+                "no se pudo cargar {LOCAL_MODEL_DISPLAY} en Kitsune Power: {}",
                 errors.join(" | ")
             )))
         }
@@ -864,7 +903,21 @@ fn bloque_catalogo_herramientas(req: &ChatRequest) -> String {
     )
 }
 
+/// ¿La petición activa el pensamiento? Kitsune Power piensa por defecto
+/// (`auto`/`on` o niveles heredados); solo `off`/`none` lo apaga.
+fn pensamiento_activo(req: &ChatRequest) -> bool {
+    !matches!(
+        req.reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("off") | Some("none")
+    )
+}
+
 fn construir_prompt(req: &ChatRequest) -> String {
+    let pensar = pensamiento_activo(req);
     let mut system_text = if req.project.trim().is_empty() {
         req.system.clone()
     } else {
@@ -896,11 +949,12 @@ fn construir_prompt(req: &ChatRequest) -> String {
             }
             Role::Assistant => {
                 let mut body = String::new();
-                if let Some(reasoning) = msg
-                    .reasoning
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
+                if pensar
+                    && let Some(reasoning) = msg
+                        .reasoning
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
                 {
                     body.push_str(OPEN_THINK);
                     body.push('\n');
@@ -944,8 +998,10 @@ fn construir_prompt(req: &ChatRequest) -> String {
         }
     }
     out.push_str("<|im_start|>assistant\n");
-    out.push_str(OPEN_THINK);
-    out.push('\n');
+    if pensar {
+        out.push_str(OPEN_THINK);
+        out.push('\n');
+    }
     out
 }
 
@@ -1112,6 +1168,7 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err(LlmError::Cancelled);
     }
+    let pensar = pensamiento_activo(req);
     let prompt = construir_prompt(req);
     let max_new = req.max_tokens.clamp(64, 4096) as usize;
     let stop = Arc::new(AtomicBool::new(false));
@@ -1160,10 +1217,13 @@ where
             on_event(other);
         }
     };
-    // El prompt ya termina con el bloque de pensamiento abierto (`OPEN_THINK\n`), así que
-    // la generación empieza directamente con el razonamiento; lo abrimos en el filtro para
-    // que aplique el presupuesto de 300 tokens y lo entregue como bloque `…`.
-    filter.push_text(OPEN_THINK, &mut emit_filtered);
+    // Con el pensamiento activo el prompt ya termina con el bloque abierto
+    // (`OPEN_THINK\n`), así que la generación empieza directamente con el
+    // razonamiento; lo abrimos en el filtro para aplicar el presupuesto de 300
+    // tokens y entregarlo como bloque. Con `off` la respuesta empieza directa.
+    if pensar {
+        filter.push_text(OPEN_THINK, &mut emit_filtered);
+    }
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -1205,7 +1265,7 @@ where
     Ok(build_outcome())
 }
 
-/// Instalación silenciosa de Kitsune 1.0.0-0.8B en Kitsune Power: descarga el GGUF con
+/// Instalación silenciosa de Kitsune Power (Kitsune 0.8B) en el motor local: descarga el GGUF con
 /// progreso y lo carga en memoria, de forma idempotente y serializada. Se lanza al elegir
 /// el modelo local (también si se omitió la guía o si hay una API configurada).
 pub async fn warm_up(on_progress: &mut (dyn FnMut(LocalProgress) + Send)) -> Result<(), LlmError> {
@@ -1650,8 +1710,8 @@ mod tests {
     fn request_local_de_prueba(include_tools: bool) -> ChatRequest {
         use crate::agent::models::{ModelSpec, ProviderKind, ResolvedModel};
         let spec = ModelSpec {
-            id: "kitsune-1.0.0-0.8b".into(),
-            display: "Kitsune".into(),
+            id: crate::agent::models::LOCAL_MODEL_ID.into(),
+            display: LOCAL_MODEL_DISPLAY.into(),
             provider_label: "Kitsune Power".into(),
             kind: ProviderKind::LocalFree,
             key_env: "",
@@ -1730,6 +1790,24 @@ mod tests {
     }
 
     #[test]
+    fn prompt_local_respeta_thinking_on_off() {
+        let mut req = request_local_de_prueba(true);
+        // Por defecto (auto) y con `on`, Kitsune Power piensa.
+        let prompt = construir_prompt(&req);
+        assert!(prompt.ends_with(&format!("{OPEN_THINK}\n")));
+        req.reasoning_effort = Some("on".into());
+        let prompt = construir_prompt(&req);
+        assert!(prompt.ends_with(&format!("{OPEN_THINK}\n")));
+        // Con `off`/`none` la respuesta empieza directa, sin prefijo de pensamiento.
+        for off in ["off", "none"] {
+            req.reasoning_effort = Some(off.into());
+            let prompt = construir_prompt(&req);
+            assert!(!prompt.contains(OPEN_THINK));
+            assert!(prompt.ends_with("<|im_start|>assistant\n"));
+        }
+    }
+
+    #[test]
     fn prompt_local_incluye_herramientas_mcp_extra() {
         let mut req = request_local_de_prueba(true);
         req.extra_tools = vec![crate::agent::mcp::McpToolSpec {
@@ -1743,5 +1821,43 @@ mod tests {
         }];
         let prompt = construir_prompt(&req);
         assert!(prompt.contains("- mcp__demo__sumar: Suma dos números"));
+    }
+
+    #[test]
+    fn normaliza_nombres_legados_del_modelo_comunitario() {
+        assert_eq!(
+            normalizar_repo_modelo("recargarcod1/Kitsune-1.0-0.8B-GGUF"),
+            "recargarcod1/Kitsune-0.8B-GGUF"
+        );
+        assert_eq!(
+            normalizar_repo_modelo("otro/Kitsune-0.8B-GGUF"),
+            "otro/Kitsune-0.8B-GGUF"
+        );
+        assert_eq!(
+            normalizar_repo_modelo("unsloth/Qwen3.5-0.8B-GGUF"),
+            "unsloth/Qwen3.5-0.8B-GGUF"
+        );
+        assert_eq!(
+            normalizar_archivo_modelo("Kitsune-1.0-0.8B-Q4_K_M.gguf"),
+            KITSUNE_MODEL_FILE
+        );
+        assert_eq!(
+            normalizar_archivo_modelo("Kitsune-0.8B-Q4_K_M.gguf"),
+            KITSUNE_MODEL_FILE
+        );
+        assert_eq!(
+            normalizar_archivo_modelo("Qwen3.5-0.8B-Q4_K_M.gguf"),
+            "Qwen3.5-0.8B-Q4_K_M.gguf"
+        );
+    }
+
+    #[test]
+    fn nombres_estables_no_contienen_semver() {
+        assert_eq!(KITSUNE_MODEL_FILE, "Kitsune-0.8B-Q4_K_M.gguf");
+        assert!(
+            !DEFAULT_COMMUNITY_MODEL_REPO.contains("1.0"),
+            "el repo por defecto no debe llevar versión en el nombre"
+        );
+        assert!(!KITSUNE_MODEL_FILE.contains("1.0"));
     }
 }

@@ -1,4 +1,4 @@
-"""Evaluación antes/después del fine-tune de Kitsune 1.0 0.8B.
+"""Evaluación antes/después del fine-tune de Kitsune 0.8B.
 
 Mide sobre un conjunto fijo y reservado (`eval_set.jsonl`):
   - tasa de llamadas a herramienta con JSON válido y herramienta del catálogo,
@@ -316,7 +316,7 @@ def comparar(antes: dict, despues: dict) -> dict:
 
 def imprimir_comparativa(reporte: dict) -> None:
     antes, despues, delta = reporte["antes"], reporte["despues"], reporte["delta"]
-    print("\n=== Evaluación antes/después (Kitsune 1.0 0.8B) ===", flush=True)
+    print("\n=== Evaluación antes/después (Kitsune 0.8B) ===", flush=True)
     print(f"{'métrica':<22}{'antes':>10}{'después':>10}{'delta':>10}", flush=True)
     for k in [
         "tool_call_rate",

@@ -538,13 +538,19 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
     );
 
     // Razonamiento accesible junto al modelo activo (solo si el modelo lo admite):
-    // chip con el nivel actual que abre un menú rápido de niveles.
-    let reasoning_active = crate::state::normalize_reasoning_effort(&state.reasoning_effort);
-    let reasoning_label = crate::state::reasoning_effort_label(&reasoning_active);
+    // chip con el estado actual que abre el menú rápido. Kitsune Power usa el
+    // interruptor Thinking On/Off; el resto, niveles de esfuerzo.
     let reasoning_control = state
         .current_model()
         .filter(|model| model.supports_reasoning())
-        .map(|_| {
+        .map(|model| {
+            let active = crate::state::reasoning_effort_for_model(model, &state.reasoning_effort);
+            let label = crate::state::reasoning_effort_label(&active);
+            let prefix = if model.reasoning_is_toggle() {
+                "Thinking"
+            } else {
+                "Razonamiento"
+            };
             ghost_control(
                 "composer-reasoning-pill",
                 div()
@@ -558,7 +564,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             .text_size(px(12.))
                             .text_color(theme::text_muted())
                             .whitespace_nowrap()
-                            .child(format!("Razonamiento: {reasoning_label}")),
+                            .child(format!("{prefix}: {label}")),
                     )
                     .child(icons::icon(IconName::ChevronDown, 11.0, theme::text_dim())),
             )
@@ -1057,8 +1063,26 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                 for (m_idx, model) in models.iter().enumerate() {
                     let selected = model.id == state.model_id;
                     let id = model.id.clone();
+                    let is_flagship = model.is_local();
                     // Todos los modelos mostrados pertenecen a proveedores con API activa.
-                    let key_text = format!("{} ✓", model.key_env);
+                    let key_text = if is_flagship {
+                        "INSIGNIA · GRATIS".to_string()
+                    } else {
+                        format!("{} ✓", model.key_env)
+                    };
+                    let window_text = if model.context_window == 0 {
+                        "capacidad desconocida".to_string()
+                    } else {
+                        format!("ventana {}", crate::ui::format_tokens(model.context_window))
+                    };
+                    let subtitle = if is_flagship {
+                        format!("{window_text} · local · Thinking On/Off · sin API key")
+                    } else {
+                        format!(
+                            "{window_text} · ${:.2}/${:.2} por 1M",
+                            model.input_per_m, model.output_per_m
+                        )
+                    };
                     let mut capability_labels: Vec<&str> = Vec::new();
                     if model.supports_reasoning() {
                         capability_labels.push("razonamiento");
@@ -1115,7 +1139,11 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                             .whitespace_nowrap()
                                             .overflow_hidden()
                                             .text_ellipsis()
-                                            .child(model.display.clone()),
+                                            .child(if is_flagship {
+                                                format!("★ {} · Kitsune Power", model.display)
+                                            } else {
+                                                model.display.clone()
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -1124,21 +1152,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                             .whitespace_nowrap()
                                             .overflow_hidden()
                                             .text_ellipsis()
-                                            .child(format!(
-                                                "{} · ${:.2}/${:.2} por 1M",
-                                                if model.context_window == 0 {
-                                                    "capacidad desconocida".to_string()
-                                                } else {
-                                                    format!(
-                                                        "ventana {}",
-                                                        crate::ui::format_tokens(
-                                                            model.context_window
-                                                        )
-                                                    )
-                                                },
-                                                model.input_per_m,
-                                                model.output_per_m
-                                            )),
+                                            .child(subtitle),
                                     )
                                     .when(!capabilities_text.is_empty(), |el| {
                                         el.child(
@@ -1155,8 +1169,17 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(11.))
-                                    .text_color(theme::success())
+                                    .text_size(px(10.5))
+                                    .font_weight(if is_flagship {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_flagship {
+                                        accent
+                                    } else {
+                                        theme::success()
+                                    })
                                     .whitespace_nowrap()
                                     .child(key_text),
                             ),
@@ -1215,6 +1238,11 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                     .child(summary),
             );
             if current.supports_reasoning() {
+                let reasoning_title = if current.reasoning_is_toggle() {
+                    "Thinking"
+                } else {
+                    "Razonamiento"
+                };
                 let mut row = div()
                     .flex()
                     .flex_row()
@@ -1227,16 +1255,11 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme::text_muted())
                             .whitespace_nowrap()
-                            .child("Razonamiento"),
+                            .child(reasoning_title),
                     );
-                let active = crate::state::normalize_reasoning_effort(&state.reasoning_effort);
-                let mut efforts: Vec<String> = vec!["auto".to_string(), "off".to_string()];
-                for effort in current.available_reasoning_efforts() {
-                    let normalized = effort.trim().to_ascii_lowercase();
-                    if !normalized.is_empty() && !efforts.contains(&normalized) {
-                        efforts.push(normalized);
-                    }
-                }
+                let active =
+                    crate::state::reasoning_effort_for_model(current, &state.reasoning_effort);
+                let efforts = current.reasoning_options();
                 for effort in efforts {
                     let is_active = active == effort;
                     let key = effort.clone();
@@ -1297,14 +1320,13 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
             .current_model()
             .filter(|model| model.supports_reasoning())
     {
-        let mut efforts: Vec<String> = vec!["auto".to_string(), "off".to_string()];
-        for effort in current.available_reasoning_efforts() {
-            let normalized = effort.trim().to_ascii_lowercase();
-            if !normalized.is_empty() && !efforts.contains(&normalized) {
-                efforts.push(normalized);
-            }
-        }
-        let active = crate::state::normalize_reasoning_effort(&state.reasoning_effort);
+        let reasoning_title = if current.reasoning_is_toggle() {
+            "Thinking"
+        } else {
+            "Razonamiento"
+        };
+        let active = crate::state::reasoning_effort_for_model(current, &state.reasoning_effort);
+        let efforts = current.reasoning_options();
         let mut chips = div()
             .flex()
             .flex_row()
@@ -1384,7 +1406,7 @@ pub fn render(view: &AppView, cx: &mut Context<AppView>) -> AnyElement {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(theme::text_muted())
                                     .whitespace_nowrap()
-                                    .child("Razonamiento"),
+                                    .child(reasoning_title),
                             ),
                     )
                     .child(

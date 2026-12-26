@@ -427,6 +427,9 @@ impl AppView {
         });
 
         let list_state = ListState::new(0usize, ListAlignment::Top, px(600.));
+        // Auto-seguir el final del chat durante el streaming sin secuestrar el
+        // scroll: si el usuario sube, se pausa y se reanuda al volver abajo.
+        list_state.set_follow_mode(gpui::FollowMode::Tail);
         let workspace_for_git = config.workspace.clone();
 
         // Cierre nativo (Alt+F4 / botón del sistema): respeta "Mantener en
@@ -559,7 +562,7 @@ impl AppView {
         });
         // Preferencias restauradas de MCP y plugins al arrancar el motor.
         self.send_mcp_config();
-        // Si el modelo activo es Kitsune Power, instala Kitsune 1.0.0-0.8B en segundo plano.
+        // Si el modelo activo es Kitsune Power, instala Kitsune 0.8B en segundo plano.
         self.warm_local_if_selected();
     }
 
@@ -699,7 +702,7 @@ impl AppView {
         self.warm_local_if_selected();
     }
 
-    /// Si el modelo activo es Kitsune 1.0.0-0.8B (Kitsune Power), lanza su instalación
+    /// Si el modelo activo es Kitsune Power (Kitsune 0.8B), lanza su instalación
     /// silenciosa en segundo plano (descarga + carga) sin esperar a que el usuario envíe.
     fn warm_local_if_selected(&self) {
         if self.state.local_free_active() {
@@ -1224,18 +1227,28 @@ impl AppView {
         cx.notify();
     }
 
+    /// Muestra u oculta el bloque de razonamiento del chat (Ajustes → Apariencia).
+    pub fn toggle_show_reasoning(&mut self, cx: &mut Context<Self>) {
+        self.state.show_reasoning = !self.state.show_reasoning;
+        self.persist_preferences();
+        self.sync_list(false);
+        cx.notify();
+    }
+
     fn sync_list(&mut self, count_changed: bool) {
         let len = self.state.messages.len();
         let count_changed = count_changed || self.list_state.item_count() != len;
         if count_changed {
             self.list_state.reset(len);
+            if len > 0 {
+                // Un mensaje nuevo reanuda el seguimiento del final; durante el
+                // streaming, FollowMode::Tail crece con el último ítem solo si el
+                // usuario sigue pegado al fondo.
+                self.list_state.set_follow_mode(gpui::FollowMode::Tail);
+            }
         } else if len > 0 {
             let start = len.saturating_sub(2);
             self.list_state.remeasure_items(start..len);
-        }
-        // Auto-seguir solo cuando hay actividad (nuevos mensajes o turno en curso).
-        if len > 0 && (count_changed || self.state.busy) {
-            self.list_state.scroll_to_end();
         }
         self.workspace_text = self.state.workspace.display().to_string();
     }
@@ -1845,6 +1858,7 @@ impl AppView {
             return;
         }
         self.state.onboarding_user_picked_model = true;
+        let effort_before = self.state.reasoning_effort.clone();
         self.state.select_model_local(model_id);
         self.state.model_query.clear();
         self.composer_model_search
@@ -1852,6 +1866,11 @@ impl AppView {
         let _ = self.cmd_tx.try_send(Command::SetModel {
             model: model_id.to_string(),
         });
+        if self.state.reasoning_effort != effort_before {
+            let _ = self.cmd_tx.try_send(Command::SetReasoningEffort {
+                effort: self.state.reasoning_effort.clone(),
+            });
+        }
         self.warm_local_if_selected();
         self.persist_sessions();
         self.persist_preferences();
@@ -1890,10 +1909,16 @@ impl AppView {
             return;
         }
         self.state.onboarding_user_picked_model = true;
+        let effort_before = self.state.reasoning_effort.clone();
         self.state.select_model_local(model_id);
         let _ = self.cmd_tx.try_send(Command::SetModel {
             model: model_id.to_string(),
         });
+        if self.state.reasoning_effort != effort_before {
+            let _ = self.cmd_tx.try_send(Command::SetReasoningEffort {
+                effort: self.state.reasoning_effort.clone(),
+            });
+        }
         self.warm_local_if_selected();
         self.persist_preferences();
         let display = self.state.current_model_label();
@@ -3830,7 +3855,8 @@ impl AppView {
         };
         let checkpoints = self.state.checkpoints.clone();
         let plan = self.state.agent_mode.is_plan();
-        crate::ui::message_list::render_message(msg, &checkpoints, plan, cx)
+        let show_reasoning = self.state.show_reasoning;
+        crate::ui::message_list::render_message(msg, &checkpoints, plan, show_reasoning, cx)
     }
 
     // ------------------------------------------------------------------
@@ -4136,12 +4162,12 @@ impl AppView {
                         let percent = p.bytes as f64 / p.total as f64 * 100.0;
                         match p.eta_secs {
                             Some(secs) => {
-                                format!("Kitsune 1.0.0 · {percent:.0}% · ~{}", format_eta(secs))
+                                format!("Kitsune Power · {percent:.0}% · ~{}", format_eta(secs))
                             }
                             None if p.bytes == 0 => {
-                                format!("Kitsune 1.0.0 · {:.0} MB", p.total as f64 / 1_048_576.0)
+                                format!("Kitsune Power · {:.0} MB", p.total as f64 / 1_048_576.0)
                             }
-                            None => format!("Kitsune 1.0.0 · {percent:.0}%"),
+                            None => format!("Kitsune Power · {percent:.0}%"),
                         }
                     } else {
                         "Kitsune Power · descargando…".to_string()

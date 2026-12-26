@@ -14,6 +14,32 @@ ROLES_VALIDOS = {"system", "user", "assistant", "tool"}
 MAX_MENSAJES = 64
 MAX_CONTENIDO = 120_000
 
+# Identidad estable del artefacto (sin versión): el SemVer vive solo en version.json,
+# flywheel_meta.json, la model card y la UI. Estos nombres nunca deben llevar versión.
+REPO_MODELO = "Kitsune-0.8B-GGUF"
+ARCHIVO_GGUF = "Kitsune-0.8B-Q4_K_M.gguf"
+# Nombres legados (hasta 1.1.0) que se normalizan automáticamente para no romper entornos.
+REPO_MODELO_LEGADO = "Kitsune-1.0-0.8B-GGUF"
+ARCHIVO_GGUF_LEGADO = "Kitsune-1.0-0.8B-Q4_K_M.gguf"
+
+
+def normalizar_repo_modelo(repo: str | None) -> str:
+    """Migra el slug legado con `1.0` al repo estable sin versión."""
+    valor = (repo or "").strip()
+    if valor.endswith("/" + REPO_MODELO_LEGADO):
+        return valor[: -len(REPO_MODELO_LEGADO)] + REPO_MODELO
+    return valor
+
+
+def normalizar_archivo_modelo(nombre: str | None) -> str:
+    """Migra el nombre legado del GGUF al nombre estable sin versión."""
+    valor = (nombre or "").strip()
+    if valor == ARCHIVO_GGUF_LEGADO:
+        return ARCHIVO_GGUF
+    if valor.endswith("-mmproj-F16.gguf") and valor.startswith(ARCHIVO_GGUF_LEGADO[: -len(".gguf")]):
+        return ARCHIVO_GGUF[: -len(".gguf")] + valor[len(ARCHIVO_GGUF_LEGADO) - len(".gguf") :]
+    return valor
+
 
 def env(nombre: str, defecto: str | None = None) -> str | None:
     valor = os.environ.get(nombre)

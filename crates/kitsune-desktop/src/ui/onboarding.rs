@@ -1421,16 +1421,19 @@ fn reasoning_effort_row(
     cx: &mut Context<AppView>,
 ) -> AnyElement {
     let plan = state.agent_mode.is_plan();
-    let active = crate::state::normalize_reasoning_effort(&state.reasoning_effort);
-    let mut efforts: Vec<String> = vec!["auto".to_string(), "off".to_string()];
-    if let Some(model) = state.current_model() {
-        for effort in model.available_reasoning_efforts() {
-            let normalized = effort.trim().to_ascii_lowercase();
-            if !normalized.is_empty() && !efforts.contains(&normalized) {
-                efforts.push(normalized);
-            }
-        }
-    }
+    let current = state.current_model();
+    let active = current
+        .map(|model| crate::state::reasoning_effort_for_model(model, &state.reasoning_effort))
+        .unwrap_or_else(|| crate::state::normalize_reasoning_effort(&state.reasoning_effort));
+    let efforts: Vec<String> = match current.filter(|model| model.supports_reasoning()) {
+        Some(model) => model.reasoning_options(),
+        None => vec!["auto".to_string(), "off".to_string()],
+    };
+    let reasoning_title = if current.is_some_and(|model| model.reasoning_is_toggle()) {
+        "Thinking"
+    } else {
+        "Razonamiento"
+    };
     let mut row = div()
         .flex()
         .flex_row()
@@ -1444,7 +1447,7 @@ fn reasoning_effort_row(
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
                 .whitespace_nowrap()
-                .child("Razonamiento"),
+                .child(reasoning_title),
         );
     for effort in efforts {
         let is_active = active == effort;

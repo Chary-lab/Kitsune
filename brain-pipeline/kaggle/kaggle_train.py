@@ -5,7 +5,7 @@ Ejecuta el ciclo completo dentro de una sesión de Kaggle con Internet y GPU:
   2) deduplica los aportes nuevos del inbox — o, si el dataset ya contiene el
      seed curado (`seed_10k.jsonl` + `base_curada_3k.jsonl`), lo usa directamente
      sin pasar por el dedup del inbox,
-  3) entrena Kitsune 1.0.0-0.8B (70% nuevas + 30% base) y exporta GGUF,
+  3) entrena Kitsune 0.8B (70% nuevas + 30% base) y exporta GGUF,
   4) publica el GGUF en el repo de modelo y actualiza el estado del dataset.
 
 En modo semanal exige al menos `MIN_NUEVAS` (1000 por defecto) trayectorias nuevas únicas; si no
@@ -38,9 +38,25 @@ import time
 from pathlib import Path
 
 DATASET_REPO = os.environ.get("HF_DATASET_REPO", "").strip() or "TU_USUARIO/kitsune-flywheel"
-MODEL_REPO = os.environ.get("HF_MODEL_REPO", "").strip() or "TU_USUARIO/Kitsune-1.0-0.8B-GGUF"
+# Identidad estable sin versión del repo/archivo del modelo: el SemVer vive en version.json.
+REPO_MODELO = "Kitsune-0.8B-GGUF"
+REPO_MODELO_LEGADO = "Kitsune-1.0-0.8B-GGUF"
+ARCHIVO_GGUF = "Kitsune-0.8B-Q4_K_M.gguf"
+ARCHIVO_GGUF_LEGADO = "Kitsune-1.0-0.8B-Q4_K_M.gguf"
+
+
+def normalizar_repo_modelo(repo: str) -> str:
+    valor = repo.strip()
+    if valor.endswith("/" + REPO_MODELO_LEGADO):
+        return valor[: -len(REPO_MODELO_LEGADO)] + REPO_MODELO
+    return valor
+
+
+MODEL_REPO = normalizar_repo_modelo(
+    os.environ.get("HF_MODEL_REPO", "").strip() or "TU_USUARIO/Kitsune-0.8B-GGUF"
+)
 BASE_MODEL = os.environ.get("BASE_MODEL", "unsloth/Qwen3.5-0.8B")
-NOMBRE_GGUF = "Kitsune-1.0-0.8B-Q4_K_M.gguf"
+NOMBRE_GGUF = ARCHIVO_GGUF
 # Mínimo de trayectorias nuevas únicas para entrenar en modo semanal (Unsloth recomienda
 # >1.000 filas para resultados óptimos). Si no se alcanza, el inbox queda intacto y se
 # acumula para la próxima semana.

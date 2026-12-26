@@ -318,9 +318,8 @@ pub const DEFAULT_REASONING_EFFORT: &str = "auto";
 pub fn normalize_reasoning_effort(effort: &str) -> String {
     let normalized = effort.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "auto" | "off" | "low" | "medium" | "high" | "max" | "minimal" | "xhigh" | "none" => {
-            normalized
-        }
+        "auto" | "on" | "off" | "low" | "medium" | "high" | "max" | "minimal" | "xhigh"
+        | "none" => normalized,
         _ => DEFAULT_REASONING_EFFORT.to_string(),
     }
 }
@@ -329,6 +328,7 @@ pub fn normalize_reasoning_effort(effort: &str) -> String {
 pub fn reasoning_effort_label(effort: &str) -> String {
     match normalize_reasoning_effort(effort).as_str() {
         "auto" => "Auto".to_string(),
+        "on" => "On".to_string(),
         "off" => "Off".to_string(),
         "none" => "None".to_string(),
         "xhigh" => "XHigh".to_string(),
@@ -344,6 +344,28 @@ pub fn reasoning_effort_label(effort: &str) -> String {
             }
         }
     }
+}
+
+/// Adapta el esfuerzo de razonamiento al vocabulario que soporta el modelo:
+/// con interruptor (Kitsune Power o sin niveles publicados) cualquier nivel o
+/// `auto` equivale a On y `none` a Off; con niveles publicados solo se elige
+/// uno de esos niveles (los no soportados caen a un alias o al nivel por
+/// defecto del modelo).
+pub fn reasoning_effort_for_model(model: &ModelSpec, effort: &str) -> String {
+    model.resolve_reasoning_effort(effort)
+}
+
+/// Longitud (en bytes) del sufijo de `text` que podría ser el prefijo de `tag`.
+fn partial_tag_suffix_len(text: &str, tag: &str) -> usize {
+    let haystack = text.as_bytes();
+    let needle = tag.as_bytes();
+    let max = needle.len().saturating_sub(1).min(haystack.len());
+    for len in (1..=max).rev() {
+        if haystack[haystack.len() - len..] == needle[..len] {
+            return len;
+        }
+    }
+    0
 }
 
 /// Normaliza una ruta de workspace para compararla con `trusted_workspaces`:
@@ -560,9 +582,14 @@ pub struct AppState {
     pub font_family: String,
     /// Envío anónimo de mejoras del Data Flywheel (Ajustes → Preferencias; persistente).
     pub flywheel_opt_in: bool,
+    /// Mostrar el bloque de razonamiento en el chat (Ajustes → Apariencia).
+    pub show_reasoning: bool,
     /// Último progreso del motor local gratuito (descarga/carga del GGUF; efímero).
     pub local_model_progress: Option<LocalModelProgressView>,
     think_tag_open: bool,
+    /// Cola de texto pendiente para detectar etiquetas de pensamiento partidas
+    /// entre deltas de streaming.
+    think_pending: String,
 }
 
 /// Estado visible del motor local gratuito (fase + progreso de descarga/carga).
@@ -723,8 +750,10 @@ impl AppState {
             compact_pct: 75.0,
             font_family: String::new(),
             flywheel_opt_in: true,
+            show_reasoning: true,
             local_model_progress: None,
             think_tag_open: false,
+            think_pending: String::new(),
         }
     }
 
@@ -821,6 +850,7 @@ impl AppState {
     /// ventana de contexto (0 = desconocida); nunca deja activo un modelo oculto
     /// o inactivo.
     pub fn keep_model_selection_valid(&mut self) {
+        let current_effort = self.reasoning_effort.clone();
         // Si hay un modelo preferido guardado (proveniente de preferencias) y
         // acaba de aparecer visible (p. ej. tras descubrimiento), se selecciona.
         if let Some(preferred) = self.preferred_model.as_deref() {
@@ -828,9 +858,16 @@ impl AppState {
                 .models
                 .iter()
                 .find(|m| m.id == preferred && self.model_is_visible(m))
-                .map(|m| (m.id.clone(), m.context_window));
-            if let Some((id, context_window)) = picked {
+                .map(|m| {
+                    (
+                        m.id.clone(),
+                        m.context_window,
+                        reasoning_effort_for_model(m, &current_effort),
+                    )
+                });
+            if let Some((id, context_window, effort)) = picked {
                 self.model_id = id;
+                self.reasoning_effort = effort;
                 self.telemetry.context_window = context_window;
                 self.context_breakdown.window_tokens = context_window;
                 self.preferred_model = None;
@@ -842,12 +879,19 @@ impl AppState {
             .iter()
             .find(|m| m.id == self.model_id && self.model_is_visible(m))
             .or_else(|| self.models.iter().find(|m| self.model_is_visible(m)))
-            .map(|m| (m.id.clone(), m.context_window));
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    m.context_window,
+                    reasoning_effort_for_model(m, &current_effort),
+                )
+            });
         // Aunque el modelo no cambie (p. ej. tras descubrir modelos o aplicar
         // preferencias), la ventana debe reflejar el catálogo actual. `0`
         // significa ventana desconocida y se propaga tal cual.
-        if let Some((id, context_window)) = picked {
+        if let Some((id, context_window, effort)) = picked {
             self.model_id = id;
+            self.reasoning_effort = effort;
             self.telemetry.context_window = context_window;
             self.context_breakdown.window_tokens = context_window;
         } else {
@@ -864,6 +908,11 @@ impl AppState {
     /// visión, ventana de contexto grande y familias grandes, y penaliza
     /// variantes pequeñas/rápidas (nano, mini, flash, lightning…).
     pub fn model_preference_score(model: &ModelSpec) -> i64 {
+        if model.is_local() {
+            // Kitsune Power es el modelo insignia del harness: preferido por
+            // defecto mientras esté visible y responda.
+            return 10_000;
+        }
         let mut score: i64 = 0;
         if model.supports_tools() {
             score += 1_000;
@@ -1484,6 +1533,7 @@ impl AppState {
         self.model_menu_open = false;
         self.workspace_editor_open = false;
         self.think_tag_open = false;
+        self.think_pending.clear();
         // La ventana puede ser 0 (desconocida): se propaga tal cual.
         let window = self
             .current_model()
@@ -1574,6 +1624,7 @@ impl AppState {
         self.model_menu_open = false;
         self.workspace_editor_open = false;
         self.think_tag_open = false;
+        self.think_pending.clear();
 
         // Restaurar el modelo propio de la pestaña solo si sigue en catálogo y
         // es visible (proveedor activo y no oculto); si no, se conserva el
@@ -2060,8 +2111,12 @@ impl AppState {
             if think_started.is_none() {
                 *think_started = Some(Instant::now());
             }
+            // Solo se abre automáticamente al empezar a pensar: si el usuario
+            // lo colapsa mientras el modelo sigue razonando, se respeta.
+            if !*reasoning_active {
+                *reasoning_open = true;
+            }
             *reasoning_active = true;
-            *reasoning_open = true;
             reasoning.push_str(chunk);
         }
     }
@@ -2086,30 +2141,62 @@ impl AppState {
         }
     }
 
+    const THINK_OPEN_TAG: &str = concat!("<", "think", ">");
+    const THINK_CLOSE_TAG: &str = concat!("</", "think", ">");
+
+    /// Vacía el texto retenido en la cola de etiquetas (fin de turno).
+    fn flush_think_pending(&mut self, turn_id: u64) {
+        if self.think_pending.is_empty() {
+            return;
+        }
+        let rest = std::mem::take(&mut self.think_pending);
+        if self.think_tag_open {
+            self.push_think(turn_id, &rest);
+        } else {
+            self.push_answer(turn_id, &rest);
+        }
+    }
+
     fn push_text_with_think(&mut self, turn_id: u64, delta: &str) {
-        let mut rest = delta;
-        while !rest.is_empty() {
+        self.think_pending.push_str(delta);
+        loop {
             if self.think_tag_open {
-                if let Some(pos) = rest.find("</think>") {
-                    let before = &rest[..pos];
-                    self.push_think(turn_id, before);
+                if let Some(pos) = self.think_pending.find(Self::THINK_CLOSE_TAG) {
+                    let before = self.think_pending[..pos].to_string();
+                    self.think_pending
+                        .drain(..pos + Self::THINK_CLOSE_TAG.len());
+                    self.push_think(turn_id, &before);
                     self.think_tag_open = false;
                     self.collapse_reasoning(turn_id);
-                    rest = &rest[pos + "</think>".len()..];
-                } else {
-                    self.push_think(turn_id, rest);
-                    break;
+                    continue;
                 }
-            } else if let Some(pos) = rest.find("<think>") {
-                let before = &rest[..pos];
-                self.push_answer(turn_id, before);
-                self.think_tag_open = true;
-                self.push_think(turn_id, "");
-                rest = &rest[pos + "<think>".len()..];
-            } else {
-                self.push_answer(turn_id, rest);
+                // Retener solo un posible sufijo que sea prefijo de la etiqueta
+                // de cierre (puede venir partido entre dos deltas).
+                let keep = partial_tag_suffix_len(&self.think_pending, Self::THINK_CLOSE_TAG);
+                let emit_len = self.think_pending.len() - keep;
+                if emit_len > 0 {
+                    let chunk = self.think_pending[..emit_len].to_string();
+                    self.think_pending.drain(..emit_len);
+                    self.push_think(turn_id, &chunk);
+                }
                 break;
             }
+            if let Some(pos) = self.think_pending.find(Self::THINK_OPEN_TAG) {
+                let before = self.think_pending[..pos].to_string();
+                self.think_pending.drain(..pos + Self::THINK_OPEN_TAG.len());
+                self.push_answer(turn_id, &before);
+                self.think_tag_open = true;
+                self.push_think(turn_id, "");
+                continue;
+            }
+            let keep = partial_tag_suffix_len(&self.think_pending, Self::THINK_OPEN_TAG);
+            let emit_len = self.think_pending.len() - keep;
+            if emit_len > 0 {
+                let chunk = self.think_pending[..emit_len].to_string();
+                self.think_pending.drain(..emit_len);
+                self.push_answer(turn_id, &chunk);
+            }
+            break;
         }
     }
 
@@ -2198,6 +2285,8 @@ impl AppState {
     pub fn select_model_local(&mut self, model_id: &str) {
         if let Some(model) = self.models.iter().find(|m| m.id == model_id).cloned() {
             self.model_id = model.id.clone();
+            // Adapta el razonamiento al vocabulario del modelo (Kitsune Power: On/Off).
+            self.reasoning_effort = reasoning_effort_for_model(&model, &self.reasoning_effort);
             // La ventana puede ser 0 (desconocida) y se propaga tal cual.
             self.telemetry.context_window = model.context_window;
             self.context_breakdown.window_tokens = model.context_window;
@@ -2300,6 +2389,7 @@ impl AppState {
                     }
                     let id = self.next_id();
                     self.think_tag_open = false;
+                    self.think_pending.clear();
                     self.messages.push(UiMessage::Assistant {
                         id,
                         turn_id,
@@ -2527,6 +2617,7 @@ impl AppState {
                 self.last_stop = Some(stop_reason);
                 self.last_iterations = iterations;
                 self.last_error = error.clone();
+                self.flush_think_pending(turn_id);
                 self.finalize_running_assistant();
                 self.finalize_reasoning_all();
                 // Descartar pasos vacíos («paso N») al final del turno: el
@@ -2675,8 +2766,9 @@ impl AppState {
                 } else if phase == LocalModelPhase::Error
                     && previous != Some(LocalModelPhase::Error)
                 {
-                    let text = message
-                        .unwrap_or_else(|| "No se pudo instalar Kitsune 1.0.0-0.8B.".to_string());
+                    let text = message.unwrap_or_else(|| {
+                        "No se pudo instalar Kitsune Power (Kitsune 0.8B).".to_string()
+                    });
                     self.push_notice(format!("Kitsune Power: {text}"), true);
                     count_changed = true;
                 }
@@ -3022,6 +3114,85 @@ mod tests {
         assert_eq!(reasoning, "analizo el problema");
         assert_eq!(text, "Respuesta final");
         assert!(!open, "el razonamiento se colapsa al empezar la respuesta");
+    }
+
+    #[test]
+    fn etiquetas_think_partidas_entre_deltas_no_se_filtran_al_texto() {
+        let open = concat!("<", "think", ">");
+        let close = concat!("</", "think", ">");
+        let mut s = state();
+        s.apply_event(AgentEvent::TurnStarted);
+        s.apply_event(AgentEvent::StepStarted {
+            turn_id: 1,
+            iteration: 1,
+        });
+        // La apertura llega partida en dos deltas y el cierre en otros dos.
+        let open_mid = open.len() / 2;
+        let close_mid = close.len() / 2;
+        for delta in [
+            format!("Hola {open}", open = &open[..open_mid]),
+            format!("{}analizo el ", &open[open_mid..]),
+            format!("problema{}", &close[..close_mid]),
+            format!("{}Respuesta final", &close[close_mid..]),
+        ] {
+            s.apply_event(AgentEvent::TextDelta { turn_id: 1, delta });
+        }
+        s.apply_event(AgentEvent::TurnFinished {
+            turn_id: 1,
+            stop_reason: crate::agent::events::StopReason::Completed,
+            verified: true,
+            iterations: 1,
+            error: None,
+        });
+        let (reasoning, text) = s
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                UiMessage::Assistant {
+                    reasoning, text, ..
+                } => Some((reasoning.clone(), text.clone())),
+                _ => None,
+            })
+            .expect("assistant");
+        assert_eq!(text.trim(), "Hola Respuesta final");
+        assert_eq!(reasoning, "analizo el problema");
+        assert!(!text.contains("think"), "las etiquetas no deben verse");
+    }
+
+    #[test]
+    fn esfuerzo_razonamiento_se_adapta_al_modelo() {
+        let models = build_catalog();
+        let local = models
+            .iter()
+            .find(|m| m.is_local())
+            .expect("Kitsune Power en el catálogo");
+        let external = models
+            .iter()
+            .find(|m| !m.is_local() && m.supports_reasoning())
+            .or_else(|| models.iter().find(|m| !m.is_local()))
+            .expect("modelo externo en el catálogo");
+        // Kitsune Power: On/Off; cualquier nivel heredado equivale a On.
+        assert_eq!(reasoning_effort_for_model(local, "auto"), "on");
+        assert_eq!(reasoning_effort_for_model(local, "high"), "on");
+        assert_eq!(reasoning_effort_for_model(local, "off"), "off");
+        assert_eq!(reasoning_effort_for_model(local, "none"), "off");
+        // Externo sin niveles publicados: también On/Off.
+        let mut toggle_external = external.clone();
+        toggle_external.reasoning = true;
+        toggle_external.reasoning_efforts.clear();
+        assert!(toggle_external.reasoning_is_toggle());
+        assert_eq!(reasoning_effort_for_model(&toggle_external, "auto"), "on");
+        assert_eq!(reasoning_effort_for_model(&toggle_external, "off"), "off");
+        // Externo con niveles publicados: solo se elige un nivel soportado.
+        let mut leveled = external.clone();
+        leveled.reasoning = true;
+        leveled.reasoning_efforts = vec!["low".into(), "high".into()];
+        assert!(!leveled.reasoning_is_toggle());
+        assert_eq!(reasoning_effort_for_model(&leveled, "low"), "low");
+        assert_eq!(reasoning_effort_for_model(&leveled, "auto"), "high");
+        assert_eq!(reasoning_effort_for_model(&leveled, "medium"), "high");
+        assert_eq!(reasoning_effort_for_model(&leveled, "off"), "high");
+        assert_eq!(reasoning_effort_for_model(&leveled, "max"), "high");
     }
 
     #[test]
@@ -3521,7 +3692,7 @@ mod tests {
         assert_eq!(s.reasoning_effort, "auto");
         assert_eq!(s.reasoning_effort, DEFAULT_REASONING_EFFORT);
         for valid in [
-            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh", "none",
+            "auto", "on", "off", "low", "medium", "high", "max", "minimal", "xhigh", "none",
         ] {
             assert_eq!(normalize_reasoning_effort(valid), valid);
             assert_eq!(
@@ -3535,6 +3706,7 @@ mod tests {
         assert_eq!(normalize_reasoning_effort("ultra"), "auto");
         assert_eq!(normalize_reasoning_effort("medium-high"), "auto");
         assert_eq!(reasoning_effort_label("auto"), "Auto");
+        assert_eq!(reasoning_effort_label("on"), "On");
         assert_eq!(reasoning_effort_label("off"), "Off");
         assert_eq!(reasoning_effort_label("xhigh"), "XHigh");
         assert_eq!(reasoning_effort_label("medium"), "Medium");

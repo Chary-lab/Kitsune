@@ -8,4 +8,4 @@
 - [brain-pipeline/README.md](../brain-pipeline/README.md) — pipeline de datos, deduplicación, entrenamiento y publicación.
 - [brain-pipeline/kaggle/README.md](../brain-pipeline/kaggle/README.md) — kernel de Kaggle para el entrenamiento semanal.
 
-> El modelo local descarga por defecto la base limpia `unsloth/Qwen3.5-0.8B-GGUF`; el repo comunitario del Flywheel es opt-in mediante `KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO`.
+> El modelo local descarga por defecto el repo comunitario del Flywheel `recargarcod1/Kitsune-0.8B-GGUF` (nombre estable sin versión; SemVer actual `1.1.0` en `version.json`, auto-actualizable); la base limpia `unsloth/Qwen3.5-0.8B-GGUF` queda como fallback o puede forzarse con `KITSUNE_MODEL_REPO`.

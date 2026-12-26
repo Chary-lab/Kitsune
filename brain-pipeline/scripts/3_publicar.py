@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 from comun import (
+    ARCHIVO_GGUF,
     DATA,
     ESTADO,
     RAIZ,
@@ -37,6 +38,8 @@ from comun import (
     env,
     exigir_env,
     guardar_json,
+    normalizar_archivo_modelo,
+    normalizar_repo_modelo,
     publicar_github_output,
 )
 
@@ -163,7 +166,7 @@ tags:
 semanal del Data Flywheel desde la base limpia `{meta.get("base_model", "unsloth/Qwen3.5-0.8B")}`
 con trayectorias verificadas y sanitizadas de la comunidad (70% nuevas + 30% base curada).
 
-- Archivo: `{archivo}`
+- Archivo: `{archivo}` (nombre estable sin versión; el SemVer vive en `version.json` y `flywheel_meta.json`)
 - Versión SemVer: `{version}` (base inicial `1.0.0`; anterior `{anterior}`; {motivo}){delta_linea}
 - Cuantización: `{meta.get("metodo_cuantizacion", "q4_k_m")}`
 - Fecha UTC: `{meta.get("fecha_utc", ahora_utc())}`
@@ -182,7 +185,7 @@ def subir_modelo(api, repo_modelo: str, out_dir: Path, version: str, info_versio
     ggufs = sorted(gguf_dir.glob("*.gguf"))
     if not ggufs:
         raise SystemExit(f"No hay archivos .gguf en {gguf_dir}; no se puede publicar el modelo.")
-    nombre = env("NOMBRE_GGUF", "Kitsune-1.0-0.8B-Q4_K_M.gguf")
+    nombre = normalizar_archivo_modelo(env("NOMBRE_GGUF", ARCHIVO_GGUF)) or ARCHIVO_GGUF
     candidato = gguf_dir / nombre
     principal = candidato if candidato.is_file() else max(ggufs, key=lambda p: p.stat().st_size)
     meta_path = gguf_dir / "flywheel_meta.json"
@@ -283,7 +286,7 @@ def main() -> None:
 
     token = exigir_env("HF_TOKEN")
     repo_dataset = exigir_env("HF_DATASET_REPO")
-    repo_modelo = env("HF_MODEL_REPO", "")
+    repo_modelo = normalizar_repo_modelo(env("HF_MODEL_REPO", ""))
     out_dir = Path(env("OUT_DIR", str(RAIZ / "out")))
     entrenado = args.entrenado or env("ENTRENADO", "0") == "1"
     procesados = (cargar_json(ESTADO / "procesados.json", {}) or {}).get("archivos", [])

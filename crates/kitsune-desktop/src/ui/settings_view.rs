@@ -700,7 +700,7 @@ fn preferences_rows(view: &AppView, cx: &mut Context<AppView>) -> Vec<AnyElement
     rows.push(setting_row(
         IconName::Sparkles,
         "Envío anónimo de mejoras",
-        "Modo Gratuito Comunitario (Kitsune Power · Kitsune 1.0.0-0.8B): comparte solo trayectorias verificadas con exit_code 0, sin rutas ni claves (se sanitizan antes de salir de tu PC). Si reviertes un archivo desde el Inspector, se cancela el envío pendiente.",
+        "Modo Gratuito Comunitario (Kitsune Power · Kitsune 0.8B): comparte solo trayectorias verificadas con exit_code 0, sin rutas ni claves (se sanitizan antes de salir de tu PC). Si reviertes un archivo desde el Inspector, se cancela el envío pendiente.",
         div()
             .flex()
             .flex_row()
@@ -832,6 +832,21 @@ fn appearance_rows(view: &AppView, cx: &mut Context<AppView>) -> Vec<AnyElement>
     let state = &view.state;
     let accent = theme::mode_accent(state.agent_mode.is_plan());
     let mut rows: Vec<AnyElement> = Vec::new();
+
+    rows.push(setting_row(
+        IconName::Sparkles,
+        "Mostrar razonamiento en el chat",
+        "Activo: muestra la fila plegable Kitsune Thought con el pensamiento del modelo. Desactivado: el chat queda limpio y solo enseña el mensaje final.",
+        switch(
+            "settings-toggle-show-reasoning",
+            state.show_reasoning,
+            accent,
+            cx,
+            |this, _window, cx| {
+                this.toggle_show_reasoning(cx);
+            },
+        ),
+    ));
 
     rows.push(setting_row(
         IconName::Info,

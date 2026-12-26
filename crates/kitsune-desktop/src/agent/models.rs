@@ -14,11 +14,12 @@ pub enum ProviderKind {
     LocalFree,
 }
 
-/// Identificador estable del modelo local gratuito (compartido con el motor).
-pub const LOCAL_MODEL_ID: &str = "kitsune-1.0.0-0.8b";
-/// Etiqueta visible del modelo local gratuito (marca propia de Kitsune).
-pub const LOCAL_MODEL_DISPLAY: &str = "Kitsune 1.0.0-0.8B";
-/// Host local gratuito (motor embebido) que sirve al modelo Kitsune 1.0.0-0.8B.
+/// Identificador estable del modelo local gratuito (sin versión en el nombre).
+pub const LOCAL_MODEL_ID: &str = "kitsune-0.8b";
+/// Etiqueta visible sin versión conocida del modelo local gratuito (marca propia de Kitsune).
+/// Al cargar el GGUF el estado la actualiza con el SemVer real de `version.json`.
+pub const LOCAL_MODEL_DISPLAY: &str = "Kitsune 0.8B";
+/// Host local gratuito (motor embebido) que sirve al modelo Kitsune 0.8B.
 pub const LOCAL_PROVIDER_LABEL: &str = "Kitsune Power";
 /// Clave virtual del proveedor local para listas de desactivados.
 pub const LOCAL_KEY_ENV: &str = "KITSUNE_LOCAL_FREE";
@@ -57,9 +58,10 @@ impl ModelSpec {
         self.reasoning
     }
 
-    /// Niveles de esfuerzo de razonamiento disponibles: vacío si el modelo no
-    /// razona; los publicados por models.dev (normalizados y sin duplicados) o
-    /// el conjunto seguro `low`/`medium`/`high` por defecto.
+    /// Niveles de esfuerzo de razonamiento que el modelo publica en sus
+    /// metadatos (models.dev / caché local), normalizados y sin duplicados.
+    /// Si el modelo razona pero no publica niveles concretos, el harness no
+    /// inventa `low/medium/high`: ofrece el interruptor On/Off.
     pub fn available_reasoning_efforts(&self) -> Vec<String> {
         if !self.reasoning {
             return Vec::new();
@@ -72,9 +74,104 @@ impl ModelSpec {
             }
         }
         if efforts.is_empty() {
-            vec!["low".to_string(), "medium".to_string(), "high".to_string()]
+            // Kitsune Power y modelos sin niveles publicados: On/Off.
+            vec!["on".to_string(), "off".to_string()]
         } else {
             efforts
+        }
+    }
+
+    /// Opciones que ofrece la UI: exactamente las que soporta el modelo.
+    /// Kitsune Power (y modelos sin niveles publicados) usan On/Off; el resto
+    /// muestra solo los niveles publicados por el proveedor/models.dev.
+    pub fn reasoning_options(&self) -> Vec<String> {
+        self.available_reasoning_efforts()
+    }
+
+    /// ¿El modelo usa el interruptor simple On/Off en vez de niveles de esfuerzo?
+    pub fn reasoning_is_toggle(&self) -> bool {
+        if !self.reasoning {
+            return false;
+        }
+        if self.is_local() {
+            return true;
+        }
+        !self
+            .reasoning_efforts
+            .iter()
+            .any(|effort| !effort.trim().is_empty())
+    }
+
+    /// Resuelve el esfuerzo de razonamiento al vocabulario que soporta el
+    /// modelo: con interruptor, cualquier nivel o `auto` equivale a `on` y
+    /// `none` a `off`; con niveles publicados, los no soportados caen a un
+    /// alias o al nivel por defecto del modelo (medium > high > primero).
+    pub fn resolve_reasoning_effort(&self, raw: &str) -> String {
+        let normalized = raw.trim().to_ascii_lowercase();
+        let normalized = match normalized.as_str() {
+            "auto" | "on" | "off" | "low" | "medium" | "high" | "max" | "minimal" | "xhigh"
+            | "none" => normalized,
+            _ => "auto".to_string(),
+        };
+        if !self.reasoning {
+            return normalized;
+        }
+        if self.reasoning_is_toggle() {
+            return if matches!(normalized.as_str(), "off" | "none") {
+                "off".to_string()
+            } else {
+                "on".to_string()
+            };
+        }
+        let options = self.reasoning_options();
+        if options.is_empty() {
+            return normalized;
+        }
+        if options.contains(&normalized) {
+            return normalized;
+        }
+        let alias = match normalized.as_str() {
+            "max" | "xhigh" => Some("high"),
+            "minimal" => Some("low"),
+            "off" | "none" => options
+                .iter()
+                .find(|option| option.as_str() == "none" || option.as_str() == "off")
+                .map(String::as_str),
+            "on" | "auto" => None,
+            _ => None,
+        };
+        if let Some(level) = alias
+            && options.iter().any(|option| option == level)
+        {
+            return level.to_string();
+        }
+        for preferred in ["medium", "high"] {
+            if options.iter().any(|option| option == preferred) {
+                return preferred.to_string();
+            }
+        }
+        options[0].clone()
+    }
+
+    /// Esfuerzo que se envía al proveedor: `None` deja decidir al proveedor.
+    /// En modelos con interruptor, piensa por defecto y solo se apaga con
+    /// `off`/`none`. En modelos con niveles, solo se envía un nivel soportado.
+    pub fn request_reasoning_effort(&self, raw: &str) -> Option<String> {
+        if !self.reasoning {
+            return None;
+        }
+        let resolved = self.resolve_reasoning_effort(raw);
+        if self.reasoning_is_toggle() {
+            return if resolved == "off" {
+                Some("off".to_string())
+            } else {
+                None
+            };
+        }
+        if resolved == "auto" {
+            None
+        } else {
+            Some(resolved)
         }
     }
 
@@ -475,8 +572,8 @@ pub fn build_catalog() -> Vec<ModelSpec> {
             models.insert(0, custom_spec);
         }
     }
-    // Proveedor local gratuito (cero configuración): siempre disponible al final del
-    // catálogo; solo se activa si no hay ningún proveedor externo configurado.
+    // Proveedor local gratuito (cero configuración): Kitsune Power es el modelo
+    // insignia del harness y queda fijado al inicio del catálogo.
     let mut local = spec(
         LOCAL_MODEL_ID,
         LOCAL_MODEL_DISPLAY,
@@ -493,7 +590,7 @@ pub fn build_catalog() -> Vec<ModelSpec> {
         1.0,
     );
     local.reasoning = true;
-    models.push(local);
+    models.insert(0, local);
     models
 }
 
@@ -591,10 +688,16 @@ pub fn default_model_index(models: &[ModelSpec], preferred: Option<&str>) -> usi
             return idx;
         }
     }
+    // Kitsune Power es el modelo insignia del harness: se elige por defecto
+    // mientras esté en el catálogo; el usuario puede cambiarlo cuando quiera.
     models
         .iter()
-        .position(|m| !m.is_local() && m.has_key() && !m.is_mock())
-        .or_else(|| models.iter().position(ModelSpec::is_local))
+        .position(ModelSpec::is_local)
+        .or_else(|| {
+            models
+                .iter()
+                .position(|m| !m.is_local() && m.has_key() && !m.is_mock())
+        })
         .unwrap_or(0)
 }
 
@@ -676,10 +779,19 @@ mod tests {
     }
 
     #[test]
-    fn build_catalog_sin_mock_y_con_gpt_primero() {
+    fn build_catalog_sin_mock_y_con_kitsune_power_primero() {
         let models = build_catalog();
         assert!(models.iter().all(|m| !m.is_mock()));
-        assert_eq!(models.first().map(|m| m.id.as_str()), Some("gpt-4o-mini"));
+        assert_eq!(
+            models.first().map(|m| m.id.as_str()),
+            Some(LOCAL_MODEL_ID),
+            "Kitsune Power debe quedar fijado primero en el catálogo"
+        );
+        assert_eq!(
+            models.first().map(|m| m.provider_label.as_str()),
+            Some(LOCAL_PROVIDER_LABEL)
+        );
+        assert!(models.iter().any(|m| m.id == "gpt-4o-mini"));
     }
 
     #[test]
@@ -851,11 +963,14 @@ mod tests {
 
         s.reasoning = true;
         assert!(s.supports_reasoning());
-        assert_eq!(
-            s.available_reasoning_efforts(),
-            vec!["low", "medium", "high"]
-        );
+        // Sin niveles publicados no se inventan low/medium/high: On/Off.
+        assert!(s.reasoning_is_toggle());
+        assert_eq!(s.available_reasoning_efforts(), vec!["on", "off"]);
+        assert_eq!(s.reasoning_options(), vec!["on", "off"]);
+        assert_eq!(s.request_reasoning_effort("on"), None);
+        assert_eq!(s.request_reasoning_effort("off"), Some("off".to_string()));
 
+        // Con niveles publicados por el modelo solo se ofrecen esos niveles.
         s.reasoning_efforts = vec![
             " Low ".into(),
             "high".into(),
@@ -863,9 +978,31 @@ mod tests {
             "LOW".into(),
             "medium".into(),
         ];
+        assert!(!s.reasoning_is_toggle());
         assert_eq!(
             s.available_reasoning_efforts(),
             vec!["low", "high", "medium"]
+        );
+        assert_eq!(s.reasoning_options(), vec!["low", "high", "medium"]);
+        assert_eq!(s.request_reasoning_effort("high"), Some("high".to_string()));
+        // Sin nivel explícito (o `on`/no soportado) se elige un nivel que el
+        // modelo sí soporta: medium > high > primero.
+        assert_eq!(s.request_reasoning_effort("on"), Some("medium".to_string()));
+        assert_eq!(
+            s.request_reasoning_effort("auto"),
+            Some("medium".to_string())
+        );
+        assert_eq!(
+            s.request_reasoning_effort("minimal"),
+            Some("low".to_string())
+        );
+        assert_eq!(
+            s.request_reasoning_effort("xhigh"),
+            Some("high".to_string())
+        );
+        assert_eq!(
+            s.request_reasoning_effort("off"),
+            Some("medium".to_string())
         );
 
         // Un modelo sin razonamiento nunca ofrece esfuerzos, aunque tenga lista.
@@ -881,7 +1018,7 @@ mod tests {
             .find(|m| m.id == LOCAL_MODEL_ID)
             .expect("modelo local gratuito en el catálogo");
         assert!(local.is_local());
-        assert_eq!(local.display, "Kitsune 1.0.0-0.8B");
+        assert_eq!(local.display, "Kitsune 0.8B");
         assert_eq!(local.provider_label, "Kitsune Power");
         assert!(!local.has_key());
         // Resuelve sin API key ni endpoint y se enruta al motor nativo.
@@ -899,8 +1036,46 @@ mod tests {
             "",
             &[LOCAL_KEY_ENV.to_string()]
         ));
+        // Kitsune Power piensa On/Off y piensa por defecto: solo `off`/`none` lo apaga.
+        assert_eq!(
+            local.available_reasoning_efforts(),
+            vec!["on".to_string(), "off".to_string()]
+        );
+        assert_eq!(local.reasoning_options(), vec!["on", "off"]);
+        assert!(local.reasoning_is_toggle());
+        assert_eq!(local.request_reasoning_effort("on"), None);
+        assert_eq!(local.request_reasoning_effort("auto"), None);
+        assert_eq!(
+            local.request_reasoning_effort("off"),
+            Some("off".to_string())
+        );
+        assert_eq!(
+            local.request_reasoning_effort("none"),
+            Some("off".to_string())
+        );
         // Con solo el modelo local en el catálogo, es la selección por defecto.
         let solo_local = std::slice::from_ref(local);
         assert_eq!(default_model_index(solo_local, None), 0);
+        // Incluso con un proveedor externo con clave, el insignia gana por defecto;
+        // una preferencia explícita (CLI) sigue teniendo prioridad.
+        let external = spec(
+            "externo-x",
+            "Externo X",
+            "Proveedor X",
+            ProviderKind::OpenAiCompatible,
+            "PATH",
+            "KITSUNE_TEST_URL_X",
+            "https://example.invalid/v1",
+            128_000,
+            4_096,
+            1.0,
+            2.0,
+            0.5,
+            1.0,
+        );
+        assert!(external.has_key());
+        let catalogo = vec![external, local.clone()];
+        assert_eq!(default_model_index(&catalogo, None), 1);
+        assert_eq!(default_model_index(&catalogo, Some("externo-x")), 0);
     }
 }

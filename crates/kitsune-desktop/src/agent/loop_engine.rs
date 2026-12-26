@@ -1257,7 +1257,8 @@ async fn emit_no_model_turn(evt_tx: &Sender<AgentEvent>, turn_id: u64) -> String
 fn normalize_reasoning_effort(raw: &str) -> String {
     let effort = raw.trim().to_ascii_lowercase();
     match effort.as_str() {
-        "auto" | "off" | "low" | "medium" | "high" | "max" | "minimal" | "xhigh" | "none" => effort,
+        "auto" | "on" | "off" | "low" | "medium" | "high" | "max" | "minimal" | "xhigh"
+        | "none" => effort,
         _ => "auto".to_string(),
     }
 }
@@ -1475,7 +1476,7 @@ async fn run_engine(
                 }
             }
             Command::WarmLocalModel => {
-                // Instalación silenciosa de Kitsune 1.0.0-0.8B en Kitsune Power: descarga y
+                // Instalación silenciosa de Kitsune 0.8B en Kitsune Power: descarga y
                 // carga en segundo plano, sin bloquear la UI ni el bucle de comandos.
                 let evt_warm = evt_tx.clone();
                 tokio::spawn(async move {
@@ -2284,13 +2285,7 @@ async fn run_turn(
             disabled_tools: effective_disabled.clone(),
             extra_tools: mcp_specs,
             session_id: rt.session_id.clone(),
-            reasoning_effort: if model.supports_reasoning()
-                && !matches!(rt.reasoning_effort.as_str(), "" | "auto")
-            {
-                Some(rt.reasoning_effort.clone())
-            } else {
-                None
-            },
+            reasoning_effort: model.request_reasoning_effort(&rt.reasoning_effort),
         };
 
         // Desglose de contexto que verá la UI en este paso (antes de la petición).
@@ -4589,7 +4584,7 @@ mod tests {
     #[test]
     fn normaliza_esfuerzo_de_razonamiento() {
         for valid in [
-            "auto", "off", "low", "medium", "high", "max", "minimal", "xhigh", "none",
+            "auto", "on", "off", "low", "medium", "high", "max", "minimal", "xhigh", "none",
         ] {
             assert_eq!(normalize_reasoning_effort(valid), valid);
             assert_eq!(

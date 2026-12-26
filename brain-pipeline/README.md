@@ -1,6 +1,6 @@
-﻿# Kitsune Power · Data Flywheel (`brain-pipeline/`)
+# Kitsune Power · Data Flywheel (`brain-pipeline/`)
 
-Ciclo autónomo de mejora semanal para **Kitsune 1.0.0-0.8B**, el modelo local gratuito que
+Ciclo autónomo de mejora semanal para **Kitsune 0.8B**, el modelo local gratuito que
 sirve el host embebido **Kitsune Power** (`llama.cpp` embebido + GGUF) dentro del binario de Kitsune.
 
 > **Guía obligatoria de entrenamiento:** [`docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md`](../docs/ENTRENAMIENTO-UNSLOTH-QWEN3.5.md)
@@ -20,7 +20,7 @@ POST NDJSON ──► Cloudflare Worker ──► dataset privado HF (`inbox/…
                      1_deduplicar.py  → SHA-256 + similitud semántica > 85% (all-MiniLM-L6-v2)
                      2_entrenar.py    → 70% nuevas únicas + 30% base_curada, Unsloth 1 época
                                         desde `unsloth/Qwen3.5-0.8B` → GGUF `q4_k_m` (compatible con el motor local `llama.cpp`)
-                     3_publicar.py    → sube `Kitsune-1.0-0.8B-Q4_K_M.gguf` a HF,
+                     3_publicar.py    → sube `Kitsune-0.8B-Q4_K_M.gguf` a HF,
                                         actualiza estado y limpia el inbox
                                             │
                                             ▼
@@ -46,7 +46,7 @@ El cliente solo envía si el usuario mantiene activo **Ajustes → Preferencias 
 |---|---|---|
 | Usuario u organización de Hugging Face | `TU_USUARIO` | nombres de repo de abajo |
 | Dataset privado de aportes | `TU_USUARIO/kitsune-flywheel` | Worker `HF_DATASET_REPO`, `HF_DATASET_REPO` en Kaggle/scripts |
-| Repo público del GGUF | `TU_USUARIO/Kitsune-1.0-0.8B-GGUF` | `HF_MODEL_REPO` y clientes `KITSUNE_MODEL_REPO` |
+| Repo público del GGUF | `TU_USUARIO/Kitsune-0.8B-GGUF` | `HF_MODEL_REPO` y clientes `KITSUNE_MODEL_REPO` |
 | URL del Worker | `https://kitsune-flywheel.TU_SUBDOMINIO.workers.dev/` | clientes `KITSUNE_FLYWHEEL_ENDPOINT` |
 | Token compartido Worker↔clientes | aleatorio largo | secreto `FLYWHEEL_TOKEN` del Worker y `KITSUNE_FLYWHEEL_TOKEN` en clientes |
 | Usuario de Kaggle | `TU_USUARIO` | `brain-pipeline/kaggle/kernel-metadata.json` y variable de repo `KAGGLE_KERNEL` |
@@ -76,7 +76,7 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
 ## 4. Kaggle (GPU) y GitHub Actions
 
 1. Crea el **dataset privado** `TU_USUARIO/kitsune-flywheel` y el **repo de modelo público**
-   `TU_USUARIO/Kitsune-1.0-0.8B-GGUF` en Hugging Face. Sube `data/base_curada.jsonl`,
+   `TU_USUARIO/Kitsune-0.8B-GGUF` en Hugging Face. Sube `data/base_curada.jsonl`,
    `seed_*.jsonl`, `base_curada_*.jsonl`, `eval_set.jsonl`, `seed_manifest.json` y
    `pipeline/scripts/*.py` al dataset privado.
 2. Notebook/kernel de Kaggle: usa `brain-pipeline/kaggle/kaggle_train.py` y
@@ -119,13 +119,13 @@ npx wrangler deploy                        # publica https://kitsune-flywheel.TU
    (15.000 filas, ~30% general) o, si no existe, `seed_10k.jsonl` + `base_curada_3k.jsonl`;
    las corridas semanales usan el inbox y `base_curada_4500.jsonl` > `base_curada_3k.jsonl` >
    `base_curada.jsonl` como base curada.
-6. **Modelo por defecto en clientes**: tras el reset a la base, `Kitsune Power` usa por defecto la
-   **base limpia** `unsloth/Qwen3.5-0.8B-GGUF` (`Kitsune 1.0.0-0.8B` sin tocar). El repo
-   comunitario (`Kitsune-1.0-0.8B-GGUF`, archivo `Kitsune-1.0-0.8B-Q4_K_M.gguf`) es **opt-in**
-   con `KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO`; cuando se configura, el cliente
-   comprueba la revisión `main` cada `KITSUNE_MODEL_CHECK_SECS` (6 h) y además un task en segundo
-   plano (`KITSUNE_UPDATE_CHECK_SECS`, 30 min por defecto) avisa de una versión nueva, la descarga
-   sin tocar el GGUF cargado y la instala automáticamente en el siguiente turno, sin reiniciar.
+6. **Modelo por defecto en clientes**: `Kitsune Power` usa por defecto el repo comunitario del
+   Flywheel (`recargarcod1/Kitsune-0.8B-GGUF`, archivo `Kitsune-0.8B-Q4_K_M.gguf`,
+   versión corregida `1.1.0`); la base limpia `unsloth/Qwen3.5-0.8B-GGUF` queda como fallback o
+   si se fuerza con `KITSUNE_MODEL_REPO`. El cliente comprueba la revisión `main` cada
+   `KITSUNE_MODEL_CHECK_SECS` (6 h) y además un task en segundo plano
+   (`KITSUNE_UPDATE_CHECK_SECS`, 30 min por defecto) avisa de una versión nueva, la descarga sin
+   tocar el GGUF cargado y la instala automáticamente en el siguiente turno, sin reiniciar.
 
 ### Versionado SemVer del modelo
 
@@ -145,13 +145,25 @@ del modelo y `state/version.json` + `state/ultima_publicacion.json` del dataset.
 del archivo GGUF no cambia (los clientes lo descargan por nombre estable y detectan la nueva
 revisión/hash); el reporte de evaluación se sube a `reports/eval_reporte_latest.json`.
 
+### Convención de nombres y versiones (desde 1.1.0)
+
+- El repo del modelo (`…/Kitsune-0.8B-GGUF`) y los GGUF (`Kitsune-0.8B-Q4_K_M.gguf`,
+  `Kitsune-0.8B-Q4_K_M-mmproj-F16.gguf`) usan nombres **estables sin versión**: nunca llevan SemVer.
+- El SemVer vive solo en `version.json`, `flywheel_meta.json`, la model card y la UI
+  (`Kitsune {version}-0.8B`, p. ej. `Kitsune 1.1.0-0.8B`; sin versión conocida, `Kitsune 0.8B`).
+- Los clientes detectan una versión nueva por la revisión de `main` + `version.json` y descargan
+  el nombre estable; no se renombran el repo ni los archivos en cada bump.
+- Los nombres legados con `1.0` en el repo y en el archivo GGUF se normalizan automáticamente
+  en el cliente (`local_engine.rs`) y en los scripts (`comun.py`, `kaggle_train.py`). No volver
+  a incrustar versiones en nombres de repo o archivo.
+
 ## 5. Scripts
 
 Requisitos por fase: `requirements-dedup.txt`, `requirements-train.txt` (GPU CUDA), `requirements-publish.txt`.
 
 ```bash
 python brain-pipeline/scripts/1_deduplicar.py   # → data/nuevas_unicas.jsonl + data/estado/
-python brain-pipeline/scripts/2_entrenar.py     # → out/gguf/Kitsune-1.0-0.8B-Q4_K_M.gguf
+python brain-pipeline/scripts/2_entrenar.py     # → out/gguf/Kitsune-0.8B-Q4_K_M.gguf
 python brain-pipeline/scripts/3_publicar.py --entrenado
 ```
 
@@ -177,8 +189,8 @@ python brain-pipeline/scripts/2_entrenar.py --sin-gpu
 **Cliente Kitsune**:
 - `KITSUNE_FLYWHEEL_ENDPOINT`, `KITSUNE_FLYWHEEL_TOKEN`, `KITSUNE_FLYWHEEL_DELAY_SECS` (12),
   `KITSUNE_FLYWHEEL_DISABLED=1`.
-- `KITSUNE_MODEL_REPO` (**opt-in**: por defecto se usa la base limpia `unsloth/Qwen3.5-0.8B-GGUF`;
-  al definirlo apunta al repo comunitario `recargarcod1/Kitsune-1.0-0.8B-GGUF`),
+- `KITSUNE_MODEL_REPO` (por defecto el repo comunitario `recargarcod1/Kitsune-0.8B-GGUF`;
+  al definirlo se fuerza otro repo, p. ej. la base limpia `unsloth/Qwen3.5-0.8B-GGUF`),
   `KITSUNE_COMMUNITY_MODEL_REPO`, `KITSUNE_MODEL_FILE`, `KITSUNE_MODEL_REVISION`,
   `KITSUNE_MODEL_CHECK_SECS` (6 h por defecto),
   `KITSUNE_UPDATE_CHECK_SECS` (30 min por defecto; aviso + descarga en segundo plano), `HF_TOKEN`.
@@ -214,8 +226,8 @@ fuerza), `QLORA` (`0`; no recomendado en Qwen3.5), `SEED` (3407), `MAX_THINK_CHA
 
 ## 8. Estado real tras el reset (25/12/2026)
 
-- **Base limpia `1.0.0` restaurada en HF**: `recargarcod1/Kitsune-1.0-0.8B-GGUF` contiene ahora
-  `Kitsune-1.0-0.8B-Q4_K_M.gguf` y `mmproj` copiados sin modificar de
+- **Base limpia `1.0.0` restaurada en HF**: `recargarcod1/Kitsune-0.8B-GGUF` contiene ahora
+  `Kitsune-0.8B-Q4_K_M.gguf` y `mmproj` copiados sin modificar de
   `unsloth/Qwen3.5-0.8B-GGUF`, con `version.json` en `1.0.0`. El `1.1.0` anterior (10.000
   trayectorias 100% tool calls, regresión general −16,7 pts y herramientas ante saludos) quedó
   **retirado**. El dataset privado también tiene `state/version.json` en `1.0.0`.
@@ -233,9 +245,14 @@ fuerza), `QLORA` (`0`; no recomendado en Qwen3.5), `SEED` (3407), `MAX_THINK_CHA
     tool_calls con JSON inválido; falla en claro si la mezcla queda tool-only.
   - `eval_set.jsonl` tiene **136 tareas** (100 código + 36 generales; las generales solo puntúan
     si responden texto sin tool calls) y `score_global = 0.75·coding + 0.25·general`.
-- **Entrenamiento manual 15k**: kernel seed privado con `KITSUNE_SEED_MODE=1`, 1 época, LoRA
-  16-bit, batch efectivo 16 (2×8), ~937 pasos; al terminar publica el modelo corregido y deja
-  activo el flywheel semanal autónomo con umbral `MIN_NUEVAS=1000` y el colchón general.
+- **Entrenamiento manual 15k (completado 26/12/2026)**: kernel seed privado con
+  `KITSUNE_SEED_MODE=1`, 15.000 ejemplos (10.500 nuevas + 4.500 base; ~30% general), 1 época,
+  LoRA 16-bit, Q4_K_M, SHA-256 `1b806be117214de44f5396a1d84ed713d4900372932b85b4955f496a5a843b7f`
+  (547.314.272 bytes) + mmproj, máscara de respuestas verificada. Resultado: `1.1.0` publicado
+  (`score_global` 23,0% → 86,1% (+63,1 pts; `coding_score` 1,05% → 88,0%);
+  `general_ok_rate` 88,9% → 80,6%; `general_sin_tools_rate` 100%) y repo comunitario reactivado como
+  modelo por defecto del cliente; el flywheel semanal sigue activo con umbral `MIN_NUEVAS=1000`,
+  `PROPORCION_GENERAL_MIN=0.25` y puerta de calidad en `3_publicar.py` antes de publicar.
 
 ## 7. Privacidad
 

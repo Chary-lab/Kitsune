@@ -171,10 +171,10 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
 
 ---
 
-## 2.1 Modo Gratuito Comunitario: Kitsune Power · Kitsune 1.0.0-0.8B + Data Flywheel
+## 2.1 Modo Gratuito Comunitario: Kitsune Power · Kitsune 0.8B + Data Flywheel
 
 - **Cero configuración**: si no hay ninguna API key configurada, Kitsune selecciona solo
-  **Kitsune 1.0.0-0.8B** (id `kitsune-1.0.0-0.8b`), servido por el host local embebido
+  **Kitsune 0.8B** (id `kitsune-0.8b`), servido por el host local embebido
   **Kitsune Power** (`crates/kitsune-desktop/src/ai/local_engine.rs`). Todo corre dentro del
   binario con **`llama.cpp` embebido** (`llama-cpp-2`) + GGUF: no se invocan `ollama`,
   `llama-server` ni ejecutables externos.
@@ -182,13 +182,13 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   prompt solo si está habilitado; sin herramientas activas no se añaden al sistema.
 - **Instalación silenciosa y autonomía de recursos**: al elegir Kitsune Power (o si se
   auto-activa sin API keys) descarga y carga el GGUF en segundo plano con progreso/ETA; si se
-  cambia a un modelo de API, el motor se apaga y libera RAM/VRAM. Por defecto usa la **base
-  limpia** `unsloth/Qwen3.5-0.8B-GGUF` (`Qwen3.5-0.8B-Q4_K_M.gguf`, ~533 MB) como
-  `Kitsune 1.0.0-0.8B` sin ajustar. El repo comunitario
-  `recargarcod1/Kitsune-1.0-0.8B-GGUF` (`Kitsune-1.0-0.8B-Q4_K_M.gguf`) es **opt-in** con
-  `KITSUNE_MODEL_REPO` / `KITSUNE_COMMUNITY_MODEL_REPO` y, cuando se configura, se
-  auto-actualiza al cambiar la revisión `main`. Cachea en
-  `<state_dir>/models/` y comprueba la revisión `main` cada 6 h.
+  cambia a un modelo de API, el motor se apaga y libera RAM/VRAM. Por defecto usa el modelo
+  comunitario del Flywheel `recargarcod1/Kitsune-0.8B-GGUF`
+  (`Kitsune-0.8B-Q4_K_M.gguf`, versión corregida `1.1.0`) y se auto-actualiza al cambiar
+  la revisión `main`. La **base limpia** `unsloth/Qwen3.5-0.8B-GGUF`
+  (`Qwen3.5-0.8B-Q4_K_M.gguf`) queda como fallback si el repo comunitario falla o si se fuerza
+  con `KITSUNE_MODEL_REPO=unsloth/Qwen3.5-0.8B-GGUF`. Cachea en `<state_dir>/models/` y
+  comprueba la revisión `main` cada 6 h.
 - **GPU/CPU automático**: detecta NVIDIA (`C:\Windows\System32\nvcuda.dll` / `libcuda.so`) o
   Apple Metal; con el binario compilado con `--features gpu-cuda` (CUDA Toolkit + MSVC),
   `--features gpu-metal` (macOS) o `--features gpu-vulkan`, descarga capas a GPU; si falla o no
@@ -236,20 +236,32 @@ su variable de entorno, y selecciona el modelo en el composer (`Modelo · … �
   según `brain-pipeline/README.md`; nada privado se guarda en el repo.
 - **Reset a la base 1.0.0 (25/12/2026)**: la versión **`1.1.0` tool-only** (10.000 trayectorias
   sin ejemplos generales; regresión de −16,7 pts en generales y herramientas disparadas por un
-  simple «hola») quedó **retirada**. El repo `recargarcod1/Kitsune-1.0-0.8B-GGUF` se reseteó a
+  simple «hola») quedó **retirada**. El repo `recargarcod1/Kitsune-0.8B-GGUF` se reseteó a
   la **base limpia `Qwen3.5-0.8B`** (`Kitsune 1.0.0-0.8B`, Q4_K_M + `mmproj`, `version.json`
   1.0.0) y el harness (`local_engine.rs`) recuperó el comportamiento fiel al modelo: se
   eliminaron el fast-path social, el bloqueo de herramientas por saludo, la instrucción
-  prioritaria y la reparación permisiva de JSON de tool calls. El modelo por defecto del cliente
-  es la base limpia; el repo comunitario vuelve a activarse con `KITSUNE_MODEL_REPO` cuando se
-  publique el reentrenamiento corregido. Datos y evaluación reconfigurados: familia
-  `general_chat`, sin `invalid_json`, mínimo 25% general, 136 tareas de evaluación (100 código +
-  36 generales) y seed manual de **15k** listo para el siguiente entrenamiento.
+  prioritaria y la reparación permisiva de JSON de tool calls. Datos y evaluación
+  reconfigurados: familia `general_chat`, sin `invalid_json`, mínimo 25% general, 136 tareas de
+  evaluación (100 código + 36 generales) y seed manual de **15k**.
+- **Reentrenamiento 15k completado (26/12/2026) — `1.1.0` corregido publicado**:
+  kernel manual con 15.000 ejemplos (10.500 nuevas + 4.500 base; ~30% general),
+  LoRA 16-bit, 1 época, máscara de respuestas verificada y GGUF `q4_k_m`
+  (`sha256 1b806be117214de44f5396a1d84ed713d4900372932b85b4955f496a5a843b7f`,
+  547.314.272 bytes). Evaluación antes/después (136 tareas):
+  `score_global` **23,0% → 86,1% (+63,1 pts)**; `coding_score` **1,05% → 88,0%**; `tool_call_rate`, `json_valido_rate`,
+  `primer_tool_ok_rate` y `args_ok_rate` **100%**; `think_ok_rate` 100%; `verificación` 20%;
+  `general_ok_rate` 88,9% → **80,6%**; `general_sin_tools_rate` **100%** (los saludos ya no
+  disparan herramientas). El repo comunitario vuelve a ser el **modelo por defecto** del
+  cliente y se auto-actualiza; la base limpia queda como fallback. `3_publicar.py` incorpora
+  una puerta de calidad (`EVAL_MIN_DELTA=0.0`, `EVAL_MIN_GENERAL_SIN_TOOLS=0.85`) para no
+  publicar futuras regresiones. El flywheel semanal sigue activo (domingos 03:00 UTC,
+  ≥1.000 trayectorias nuevas únicas).
 - **Envío anónimo desactivado por defecto**: el cliente no manda ninguna trayectoria hasta que
   definas `KITSUNE_FLYWHEEL_ENDPOINT` (y opcionalmente `KITSUNE_FLYWHEEL_TOKEN`, o los incrustas
-  al compilar con esas variables de entorno). Por defecto el motor local usa la base limpia
-  `unsloth/Qwen3.5-0.8B-GGUF`; `KITSUNE_MODEL_REPO` y `KITSUNE_MODEL_FILE` permiten forzar el
-  repo comunitario u otro origen.
+  al compilar con esas variables de entorno). Por defecto el motor local usa el repo
+  comunitario `recargarcod1/Kitsune-0.8B-GGUF` (`1.1.0` corregido);
+  `KITSUNE_MODEL_REPO` y `KITSUNE_MODEL_FILE` permiten forzar la base limpia
+  (`unsloth/Qwen3.5-0.8B-GGUF`) u otro origen.
 - **Subagentes con internet**: Explorer, General y Tester pueden usar `web_search` y
   `web_fetch` (además de las herramientas locales), sin API key (DuckDuckGo/Bing). El
   Explorador tiene 6 pasos y
