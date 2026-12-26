@@ -9,11 +9,38 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
 jobs:
   windows-release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Enable Windows long paths and locate libclang
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true
+          try {
+            New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
+          } catch {
+            Write-Warning "No se pudo activar LongPathsEnabled en el registro: $_"
+          }
+          $libclang = @("C:\Program Files\LLVM\bin\libclang.dll", "C:\Program Files (x86)\LLVM\bin\libclang.dll") |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $libclang) {
+            $found = Get-ChildItem "C:\Program Files\LLVM" -Recurse -Filter libclang.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { $libclang = $found.FullName }
+          }
+          if ($libclang) {
+            $dir = Split-Path -Parent $libclang
+            "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "LIBCLANG_PATH=$dir"
+          } else {
+            Write-Warning "libclang.dll no encontrado; bindgen podria fallar"
+          }
+          if (Get-Command cmake -ErrorAction SilentlyContinue) { cmake --version } else { Write-Warning "cmake no esta en PATH" }
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -31,15 +58,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .cache
-          key: ${{ runner.os }}-blood-0.0.22-v1
+          key: ${{ runner.os }}-blood-0.0.23-v1
 
-      - name: Prepare Blood 0.0.22 toolchain
+      - name: Prepare Blood 0.0.23 toolchain
         shell: pwsh
         run: |
-          $bloodRoot = Join-Path (Get-Location) ".cache\blood-0.0.22"
+          $bloodRoot = Join-Path (Get-Location) ".cache\blood-0.0.23"
           if (-not (Test-Path (Join-Path $bloodRoot "bin\blood.exe"))) {
             $zip = Join-Path $env:RUNNER_TEMP "blood.zip"
-            Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip" -OutFile $zip
+            Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip" -OutFile $zip
             New-Item -ItemType Directory -Force -Path $bloodRoot | Out-Null
             Expand-Archive -Path $zip -DestinationPath $bloodRoot -Force
           }
@@ -50,7 +77,7 @@ jobs:
       - name: Build and verify Blood tools
         shell: pwsh
         run: |
-          $bloodRoot = Join-Path (Get-Location) ".cache\blood-0.0.22"
+          $bloodRoot = Join-Path (Get-Location) ".cache\blood-0.0.23"
           $env:PATH = (Join-Path $bloodRoot "bin") + ";" + $env:PATH
           $env:BLOOD_STD_STORE = Join-Path $bloodRoot "share\blood\std-store"
           ./scripts/build-blood-tools.ps1 -Platform windows-x64
@@ -71,9 +98,9 @@ jobs:
           $env:KITSUNE_HOME = Join-Path $env:TEMP ("kitsune-release-smoke-" + [guid]::NewGuid().ToString("N"))
           .\target\release\kitsune.exe --version
           .\target\release\kitsune.exe doctor
-          if ($LASTEXITCODE -ne 0) { throw "kitsune doctor falló" }
+          if ($LASTEXITCODE -ne 0) { throw "kitsune doctor fallÃ³" }
           .\target\release\kitsune.exe tool grep '{"pattern":"Kitsune","path":"crates/kitsune-core/src","ignore_case":true,"max_matches":2}'
-          if ($LASTEXITCODE -ne 0) { throw "grep Blood falló en el binario release" }
+          if ($LASTEXITCODE -ne 0) { throw "grep Blood fallÃ³ en el binario release" }
           .\target\release\kitsune-gui.exe --version
           Remove-Item -Recurse -Force $env:KITSUNE_HOME -ErrorAction SilentlyContinue
 
@@ -82,9 +109,9 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { throw "No se encontró ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "No se encontrÃ³ ISCC.exe" }
           & $iscc kitsune.iss
-          if ($LASTEXITCODE -ne 0) { throw "ISCC falló" }
+          if ($LASTEXITCODE -ne 0) { throw "ISCC fallÃ³" }
           Get-ChildItem dist
 
       - name: Package portable zip
